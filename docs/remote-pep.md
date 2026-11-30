@@ -18,7 +18,13 @@ The PEP never permits by default. A decision is a permit, a deny, or unavailable
 
 ## Install
 
-There is no feature flag and no vendored engine. The Docker `test` and `build` stages clone `https://github.com/rcbj/iya-pep-python` at branch `develop` and install that tree. A fetch that fails is left failed; do not retry. The library imports `iya_pep` only when a `pep` section is present, so a configuration without one does not need the package. With a section, a missing package fails configuration with `iya-pep is not installed`.
+The engine is not vendored. The package is optional, the `pep` extra, as Rust's `pep` feature is:
+
+```sh
+pip install "gnap-caep-risc[pep]" -r requirements-pep.txt
+```
+
+`requirements-pep.txt` pins `iya-pep` to one iya-pep-python commit (`git+https://github.com/rcbj/iya-pep-python.git@<sha>`), never a branch. The extra names the package without the URL because PyPI refuses a package whose metadata names one, and `iya-pep` is not on PyPI. The Docker `test` and `build` stages install the extra from that pin; a fetch that fails is left failed; do not retry. The library imports `iya_pep` only when a `pep` section is present, so a configuration without one does not need the package. With a section, a missing package is refused at load: `pep is configured, and the iya-pep package is not installed: install the optional iya-pep package: pip install "gnap-caep-risc[pep]" -r requirements-pep.txt ...`.
 
 ## Before you start: set up iya-sts
 
@@ -128,7 +134,7 @@ The application's own credentials (the client instance key and the GNAP tokens),
   - `authzen:evaluate`: `central` evaluations.
 
   Tokens are renewed before they expire and are never logged. Without a token the call is not made, and a decision that needed it is unavailable (a 403).
-- **It must not be the client instance key.** The library compares JWK thumbprints and refuses the configuration: `pep.assertionKey is the GNAP client instance key (privateKey); the PEP needs a key of its own`. The client instance key proves the application's GNAP requests and holds its grants; the PEP key proves a different principal with its own entry, group and binding. One key for both would make each usable as the other, and a rotation or compromise of either would hit both.
+- **It must not be the client instance key.** The library compares JWK thumbprints and refuses the configuration: `pep.assertionKey is the GNAP client instance key (privateKey); the PEP needs a key of its own`. The client instance key proves the application's GNAP requests and holds its grants; the PEP key proves a different principal with its own entry, group and binding. One key for both would make each usable as the other, and a rotation or compromise of either would hit both. The comparison fails closed: a thumbprint that cannot be computed on either side refuses the configuration (`the client key's thumbprint could not be computed ...` or `the PEP key's thumbprint could not be computed ...`) rather than skipping the check.
 - **Rotation.** Make a new key, have it certified with `issue-pep-credential`, and replace the file. The PEP reads the file again when it changes, and a changed key drops every token it held. For the demo, delete `demo/generated/pep-key.pem` and run `configure_iya_sts.py --pep` again: it makes and certifies a new key and keeps the account.
 - **Trust.** The PEP verifies iya-sts with `pep.tlsCa`, by default the library's `tlsCa` when that value is a PEM.
 
@@ -230,7 +236,7 @@ The receiver tells the PEP how its stream is doing: `requested` when the deliver
 | Deny although the policy should permit | The policy reads a claim that has no catalogue row, so it never arrives (step 4). Or a permit carried an obligation type missing from `supportedObligations`. |
 | Policy changes take minutes to apply (`local`) | The stream doesn't carry the event: check `ssfAllowedEvents` (step 6) and the receiver log for a refused stream update. |
 | The configuration is refused for the assertion key | It is the GNAP client instance key. The PEP needs a key of its own. |
-| `iya-pep is not installed` | The `iya-pep-python` package is not on the module path. The image installs it from GitHub `develop`. |
+| `pep is configured, and the iya-pep package is not installed` | Install the `pep` extra: `pip install "gnap-caep-risc[pep]" -r requirements-pep.txt`. The image does. |
 
 ## Test that central and local agree
 

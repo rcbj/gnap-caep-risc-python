@@ -1,30 +1,26 @@
 # syntax=docker/dockerfile:1
 # `docker build --target test` runs the suite in this image.
 # The demo image below does not run it.
+# iya-pep is the optional pep extra, installed from the one commit
+# requirements-pep.txt pins (never a branch). git is how pip fetches it. A
+# fetch that fails is left failed; do not retry. The PEP tests need the
+# package, and a suite that skips them is not a pass.
 FROM python:3.11-slim AS test
-# git fetches iya-pep. A fetch that fails is left failed; do not retry.
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE VERSION ./
+COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
 COPY tests tests
 COPY scripts scripts
 COPY demo/gnap.json demo/gnap.json
-# A fetch that fails is left failed; do not retry.
-RUN git clone --depth 1 --branch develop https://github.com/rcbj/iya-pep-python.git /tmp/iya-pep-python \
- && pip install --no-cache-dir /tmp/iya-pep-python \
- && pip install --no-cache-dir ".[dev]" && pytest
+RUN pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest
 
 FROM python:3.11-slim AS build
-# git fetches iya-pep. A fetch that fails is left failed; do not retry.
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE VERSION ./
+COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
-# A fetch that fails is left failed; do not retry.
-RUN git clone --depth 1 --branch develop https://github.com/rcbj/iya-pep-python.git /tmp/iya-pep-python \
- && pip install --no-cache-dir /tmp/iya-pep-python \
- && pip install --no-cache-dir .
+RUN pip install --no-cache-dir -r requirements-pep.txt ".[pep]"
 
 # The browser of `scripts/live_iya_sts.py --ui`. Only that run builds this
 # stage (`--target ui-browser`). It is not the default image.
