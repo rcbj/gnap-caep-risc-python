@@ -257,7 +257,11 @@ def start_server(client_cert_pem):
                     if behavior.omit_token:
                         self._out(200, {"instance_id": "instance-1"})
                         return
-                    token = id_token(state.base, behavior.aud, behavior.sub)
+                    # An interact_ref "as:<sub>" signs that person in, so the
+                    # concurrency tests can sign several people in at once.
+                    ref = (json.loads(raw) if raw else {}).get("interact_ref") or ""
+                    sub = ref[3:] if ref.startswith("as:") else behavior.sub
+                    token = id_token(state.base, behavior.aud, sub)
                     self._out(200, {
                         "instance_id": "instance-1",
                         "access_token": {
@@ -269,7 +273,7 @@ def start_server(client_cert_pem):
                         },
                         "continue": {"uri": f"{state.base}/continue/grant-9", "access_token": {"value": "cont-next"}},
                         "subject": {
-                            "sub_ids": [{"format": "iss_sub", "iss": state.base, "sub": behavior.iss_sub or behavior.sub}],
+                            "sub_ids": [{"format": "iss_sub", "iss": state.base, "sub": behavior.iss_sub or sub}],
                             "assertions": [{"format": "id_token", "value": token}],
                         },
                     })

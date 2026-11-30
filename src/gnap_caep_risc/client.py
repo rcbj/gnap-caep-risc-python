@@ -10,6 +10,7 @@ another origin is refused before anything is sent there.
 import json
 import os
 import re
+import threading
 import time
 from collections import deque
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -117,9 +118,18 @@ class GnapClient:
         self._sub_id_formats = list(config.sub_id_formats)
         self._assertion_formats = list(config.assertion_formats)
         self._jwks = None
+        # One lock over the grants in progress and the finishes already
+        # used: matching a finish, claiming its grant and recording the
+        # finish are one step, so of several threads presenting one finish
+        # exactly one goes on, and a request_grant inserting never races a
+        # finish iterating.
+        self._lock = threading.Lock()
         self._pending = {}
         self._used = {}
         self._revoked = deque()
+        self._revoked_lock = threading.Lock()
+        self._discover_lock = threading.Lock()
+        self._jwks_lock = threading.Lock()
 
     @classmethod
     def from_file(cls, path):
@@ -163,6 +173,12 @@ class GnapClient:
     def discover(self):
         if self._metadata:
             return self._metadata
+        with self._discover_lock:
+            if self._metadata:
+                return self._metadata
+            return self._discover()
+
+    def _discover(self):
         metadata = discover_grant_server(self.config.grant_endpoint, self.tls())
         proofs = metadata.get("key_proofs_supported")
         if proofs and self.config.key.proof not in proofs:
@@ -177,14 +193,17 @@ class GnapClient:
         self._metadata = metadata
         return metadata
 
-    def request_grant(self, access=None, user=None, expected_sub=None, context=None, subject=True):
+    def request_grant(self, access=None, user=None, expected_sub=None, context=None, subject=True, interact=True):
+        """Starts a grant. interact=False asks for a client-only grant with
+        no interaction member: the client acting as itself, for an
+        application's own Shared Signals stream."""
         self.discover()
         rights = self.config.access if access is None else access
         if not isinstance(rights, list) or not rights:
             raise GnapError("config", "access is required")
         client_nonce = b64url(os.urandom(24))
         body = {"access_token": {"access": rights}, "client": self._client_member()}
-        if getattr(self.config, "finish_uri", None):
+        if interact is not False and getattr(self.config, "finish_uri", None):
             body["interact"] = {
                 "start": self.config.interaction_start,
                 "finish": {"method": self.config.finish_method, "uri": self.config.finish_uri, "nonce": client_nonce},
@@ -289,8 +308,11 @@ class GnapClient:
         if grant is None or getattr(grant, "subject", None) is None:
             return deny("the grant names no subject")
         continuation = getattr(grant, "continuation", None)
-        if continuation is not None and continuation.uri in self._revoked:
-            return deny("the grant was revoked")
+        if continuation is not None:
+            with self._revoked_lock:
+                revoked = continuation.uri in self._revoked
+            if revoked:
+                return deny("the grant was revoked")
         expires_at = getattr(grant, "expires_at", None)
         if expires_at is not None and expires_at <= time.time() * 1000:
             return deny("the grant's access token has expired")
@@ -300,9 +322,10 @@ class GnapClient:
         """Records a continuation URI ``decide_grant`` treats as revoked."""
         if not uri:
             return
-        if len(self._revoked) >= REVOKED_REMEMBERED:
-            self._revoked.popleft()
-        self._revoked.append(uri)
+        with self._revoked_lock:
+            if len(self._revoked) >= REVOKED_REMEMBERED:
+                self._revoked.popleft()
+            self._revoked.append(uri)
 
     def _start_pep(self):
         pep = self.pep()
@@ -374,11 +397,19 @@ class GnapClient:
             pending.instance_id = self._instance_id
         if expected_sub:
             pending.expected_sub = expected_sub
-        self._sweep()
-        self._pending[pending.id] = pending
+        with self._lock:
+            self._sweep()
+            self._pending[pending.id] = pending
         return pending
 
     def _match(self, digest, interact_ref, allowed_ids=None):
+        """Finds the grant a finish is for and claims it: the grant leaves the
+        grants in progress and the finish is recorded as used, under the lock,
+        before anything is sent."""
+        with self._lock:
+            return self._match_held(digest, interact_ref, allowed_ids)
+
+    def _match_held(self, digest, interact_ref, allowed_ids):
         if digest in self._used:
             raise GnapError("validation", "this interaction finish was already used")
         for pending in self._pending.values():
@@ -390,6 +421,10 @@ class GnapClient:
             if time.time() * 1000 - pending.created_at > self.config.transaction_ttl_sec * 1000:
                 self._pending.pop(pending.id, None)
                 raise GnapError("validation", "the approval took too long; start again", context=getattr(pending, "context", None))
+            self._pending.pop(pending.id, None)
+            self._used[digest] = None
+            if len(self._used) > 1000:
+                self._used.pop(next(iter(self._used)))
             return pending
         raise GnapError(
             "validation",
@@ -397,10 +432,7 @@ class GnapClient:
         )
 
     def _finish(self, pending, interact_ref, digest):
-        self._pending.pop(pending.id, None)
-        self._used[digest] = None
-        if len(self._used) > 1000:
-            self._used.pop(next(iter(self._used)))
+        # _match has already claimed the grant and recorded the finish.
         due = pending.continue_not_before - time.time() * 1000
         if due > 0:
             time.sleep(min(due, self.config.max_wait_sec * 1000) / 1000)
@@ -571,6 +603,12 @@ class GnapClient:
     def _id_token_keys(self):
         if self._jwks is not None:
             return self._jwks
+        with self._jwks_lock:
+            if self._jwks is not None:
+                return self._jwks
+            return self._fetch_id_token_keys()
+
+    def _fetch_id_token_keys(self):
         metadata = discover_open_id(self.config.id_token_issuer, self.tls())
         answer = send(metadata["jwks_uri"], headers={"accept": "application/json"}, tls=self.tls(), code="discovery")
         try:
@@ -583,6 +621,7 @@ class GnapClient:
         return self._jwks
 
     def _sweep(self):
+        """Drops expired grants in progress. The caller holds self._lock."""
         cutoff = time.time() * 1000 - self.config.transaction_ttl_sec * 1000
         for identifier, pending in list(self._pending.items()):
             if pending.created_at < cutoff:
