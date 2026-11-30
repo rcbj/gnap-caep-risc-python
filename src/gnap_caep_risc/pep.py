@@ -111,9 +111,13 @@ def build(section, grant_endpoint, application, signals, tls_ca, base_dir, clien
         raise
     except Exception as err:
         raise GnapError("config", _detail(err), cause=err) from err
+    # Fails closed: a thumbprint that cannot be computed, on either side,
+    # refuses the configuration rather than skipping the comparison.
     client_thumb = _client_thumbprint(iya_pep, client_key)
     pep_thumb = _pep_thumbprint(pep)
-    if client_thumb and pep_thumb and client_thumb == pep_thumb:
+    if not pep_thumb:
+        raise GnapError("config", "the PEP key's thumbprint could not be computed, so it cannot be compared with the client key")
+    if client_thumb == pep_thumb:
         raise GnapError("config", _SAME_KEY)
     return pep
 
@@ -215,11 +219,19 @@ def status_view(pep) -> dict:
     }
 
 
+# How to enable the PEP, named by the refusal below. iya-pep is the optional
+# ``pep`` extra, as Rust's ``pep`` feature is optional.
+INSTALL_HINT = (
+    'install the optional iya-pep package: pip install "gnap-caep-risc[pep]" '
+    '-r requirements-pep.txt (the exact iya-pep-python commit this library is tested with)'
+)
+
+
 def _package():
     try:
         import iya_pep
     except ImportError as err:
-        raise GnapError("config", "iya-pep is not installed", cause=err) from err
+        raise GnapError("config", "pep is configured, and the iya-pep package is not installed: " + INSTALL_HINT, cause=err) from err
     return iya_pep
 
 
@@ -276,17 +288,20 @@ def _put(obj, snake, camel, value):
 
 def _client_thumbprint(iya_pep, client_key):
     """The client key's RFC 7638 thumbprint from the package's ``iya_pep.jwk_thumbprint``,
-    the helper Rust's library calls."""
+    the helper Rust's library calls. Never None: a key with no JWK, or one
+    the helper cannot read, refuses the configuration."""
     jwk = getattr(client_key, "jwk", None) if client_key is not None else None
     if not isinstance(jwk, dict) or not jwk:
-        return None
+        raise GnapError("config", "the client key has no public JWK, so it cannot be compared with pep.assertionKey")
     try:
         found = iya_pep.jwk_thumbprint(jwk)
     except Exception as err:
         # A helper that fails refuses the configuration: it no longer falls
         # back to a local copy, and it never skips the comparison.
         raise GnapError("config", "the client key's thumbprint could not be computed, so it cannot be compared with pep.assertionKey", cause=err) from err
-    return found if isinstance(found, str) and found else None
+    if not isinstance(found, str) or not found:
+        raise GnapError("config", "the client key's thumbprint could not be computed, so it cannot be compared with pep.assertionKey")
+    return found
 
 
 def _pep_thumbprint(pep):

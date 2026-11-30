@@ -134,6 +134,55 @@ def test_the_key_comparison_uses_the_package_thumbprint_helper(tmp_path, monkeyp
     assert "could not be computed" in str(caught.value)
 
 
+@pytest.mark.parametrize("helper_answer", [None, ""])
+def test_a_client_thumbprint_the_helper_cannot_compute_is_refused(tmp_path, monkeypatch, helper_answer):
+    # Fails closed: before, a None thumbprint skipped the comparison.
+    iya_pep = _require_package()
+    client = create_self_signed_key_pair("app")
+    same = tmp_path / "same.pem"
+    same.write_text(client.private_key_pem, encoding="utf-8")
+    monkeypatch.setattr(iya_pep, "jwk_thumbprint", lambda jwk: helper_answer, raising=False)
+    with pytest.raises(GnapError) as caught:
+        GnapClient.resolve(_section(client.private_key_pem, str(same), "central"), str(tmp_path))
+    assert caught.value.code == "config"
+    assert "client key's thumbprint could not be computed" in str(caught.value)
+
+
+def test_a_pep_thumbprint_that_cannot_be_read_is_refused(tmp_path, monkeypatch):
+    iya_pep = _require_package()
+    client = create_self_signed_key_pair("app")
+    other = create_self_signed_key_pair("pep")
+    different = tmp_path / "pep.pem"
+    different.write_text(other.private_key_pem, encoding="utf-8")
+    monkeypatch.setattr(iya_pep.Pep, "key_thumbprint", lambda self: None)
+    with pytest.raises(GnapError) as caught:
+        GnapClient.resolve(_section(client.private_key_pem, str(different), "central"), str(tmp_path))
+    assert caught.value.code == "config"
+    assert "PEP key's thumbprint could not be computed" in str(caught.value)
+
+
+def test_a_client_key_with_no_jwk_is_refused():
+    from gnap_caep_risc.pep import _client_thumbprint
+
+    iya_pep = _require_package()
+    with pytest.raises(GnapError, match="no public JWK"):
+        _client_thumbprint(iya_pep, None)
+
+
+def test_a_pep_section_without_the_package_is_refused_at_load(tmp_path, monkeypatch):
+    # The package is the optional pep extra: a pep section without it is
+    # refused when the configuration is read, with how to install it.
+    import sys
+
+    client = create_self_signed_key_pair("app")
+    monkeypatch.setitem(sys.modules, "iya_pep", None)
+    with pytest.raises(GnapError) as caught:
+        GnapClient.resolve(_section(client.private_key_pem, str(tmp_path / "pep.pem"), "central"), str(tmp_path))
+    assert caught.value.code == "config"
+    assert "iya-pep package is not installed" in str(caught.value)
+    assert "gnap-caep-risc[pep]" in str(caught.value)
+
+
 def _grant(person, expires_at, continuation=None):
     from gnap_caep_risc.client import Continuation, Grant
     grant = Grant("token", False, ["ssf.read"], expires_at=expires_at, subject=person, continuation=continuation)

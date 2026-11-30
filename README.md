@@ -10,7 +10,7 @@ The private key stays in this process. The same `gnap.json` shape as the Node li
 docker build --target test .
 ```
 
-The `test` stage runs `pip install --no-cache-dir ".[dev]" && pytest` in `python:3.11-slim`. GitHub Actions on a push uses that command. Do not run pytest on the host. The demo image does not run the suite.
+The `test` stage runs `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest` in `python:3.11-slim`. GitHub Actions on a push uses that command. Do not run pytest on the host. The demo image does not run the suite.
 
 Those tests use an in-process stub. They do not start iya-sts.
 
@@ -70,7 +70,7 @@ Every credential the library, its demo and its embedded PEP hold, who makes each
 
 ### The embedded PEP's credentials
 
-The PEP is a principal of its own: the service account `pep-gnap-demo` (`--pep-name`), created with no password (`credential: none`) and put in the `remote-peps` group. The wiring is always part of this library. The engine is the [`iya-pep`](https://github.com/rcbj/iya-pep-python) package, not a copy in this tree.
+The PEP is a principal of its own: the service account `pep-gnap-demo` (`--pep-name`), created with no password (`credential: none`) and put in the `remote-peps` group. The wiring is always part of this library. The engine is the [`iya-pep`](https://github.com/rcbj/iya-pep-python) package, not a copy in this tree. It is optional, the `pep` extra, pinned to one iya-pep-python commit in `requirements-pep.txt`: `pip install "gnap-caep-risc[pep]" -r requirements-pep.txt`. PyPI refuses a git URL in a package's metadata, so the extra names the package and that file names the commit. Without it the library works, and a `pep` section is refused at load with how to install it.
 
 | Credential | Type | Made or issued by | Where it lives | Used for | How iya-sts knows it | Rotation |
 |---|---|---|---|---|---|---|
