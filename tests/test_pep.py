@@ -113,6 +113,27 @@ def test_the_assertion_key_must_not_be_the_client_key(tmp_path):
     assert subject is not None
 
 
+def test_the_key_comparison_uses_the_package_thumbprint_helper(tmp_path, monkeypatch):
+    iya_pep = _require_package()
+    import gnap_caep_risc.pep as pep_module
+
+    # The library keeps no thumbprint fallback of its own.
+    assert not hasattr(pep_module, "jwk_thumbprint")
+    client = create_self_signed_key_pair("app")
+    other = create_self_signed_key_pair("pep")
+    different = tmp_path / "pep.pem"
+    different.write_text(other.private_key_pem, encoding="utf-8")
+
+    def broken(jwk):
+        raise RuntimeError("thumbprint helper failed")
+
+    monkeypatch.setattr(iya_pep, "jwk_thumbprint", broken, raising=False)
+    with pytest.raises(GnapError) as caught:
+        GnapClient.resolve(_section(client.private_key_pem, str(different), "central"), str(tmp_path))
+    assert caught.value.code == "config"
+    assert "could not be computed" in str(caught.value)
+
+
 def _grant(person, expires_at, continuation=None):
     from gnap_caep_risc.client import Continuation, Grant
     grant = Grant("token", False, ["ssf.read"], expires_at=expires_at, subject=person, continuation=continuation)
