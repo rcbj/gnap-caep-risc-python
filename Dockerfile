@@ -12,7 +12,7 @@ COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
 COPY tests tests
 COPY scripts scripts
-COPY demo/gnap.json demo/gnap.json
+COPY demo demo
 RUN pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest
 
 FROM python:3.11-slim AS build
