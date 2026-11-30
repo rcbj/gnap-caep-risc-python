@@ -13,7 +13,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .errors import GnapError
-from .keys import jwk_thumbprint
 
 POLICIES_CHANGED_EVENT = "urn:iya:sts:secevent:event-type:pep-policies-changed"
 
@@ -276,21 +275,18 @@ def _put(obj, snake, camel, value):
 
 
 def _client_thumbprint(iya_pep, client_key):
+    """The client key's RFC 7638 thumbprint from the package's ``iya_pep.jwk_thumbprint``,
+    the helper Rust's library calls."""
     jwk = getattr(client_key, "jwk", None) if client_key is not None else None
     if not isinstance(jwk, dict) or not jwk:
         return None
-    fn = getattr(iya_pep, "jwk_thumbprint", None) or getattr(iya_pep, "jwkThumbprint", None)
-    if callable(fn):
-        try:
-            found = fn(jwk)
-            if isinstance(found, str) and found:
-                return found
-        except Exception:
-            pass
     try:
-        return jwk_thumbprint(jwk)
-    except Exception:
-        return None
+        found = iya_pep.jwk_thumbprint(jwk)
+    except Exception as err:
+        # A helper that fails refuses the configuration: it no longer falls
+        # back to a local copy, and it never skips the comparison.
+        raise GnapError("config", "the client key's thumbprint could not be computed, so it cannot be compared with pep.assertionKey", cause=err) from err
+    return found if isinstance(found, str) and found else None
 
 
 def _pep_thumbprint(pep):
