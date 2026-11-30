@@ -108,7 +108,8 @@ def usage():
   --pep [mode]    Also set up the embedded PEP (central or local; local when the mode is left out)
                   and write a pep section. See docs/remote-pep.md.
   --pep-name      The PEP's service account (default: pep-gnap-demo).
-  --dry-run       Print what would be done, and send nothing.
+  --dry-run       Print each call's method, path, and reason, and send nothing.
+                  The client key is not read, and request bodies are not printed.
 
 The management API secret is ADMIN_API_CLIENT_SECRET or STS_ADMIN_API_CLIENT_SECRET.
 Generate the key at the privateKey path before a real run, so the public key exists."""
@@ -793,22 +794,22 @@ def main(argv=None):
     idp = args["idp"] or idp_from_grant(files["grantEndpoint"])
     realm = realm_of(idp)
     origin, base = realm["origin"], realm["base"]
-    try:
-        key_json = key_json_of(args["config"])
-    except Exception as err:
-        if not args["dry_run"]:
-            raise RuntimeError(f"the client key could not be read ({err}). Generate the key at the privateKey path first.") from err
-        key_json = "<the public key>"
+    # Dry-run returns before the key is read. Nothing it prints is a request body.
     if args["dry_run"]:
         if files.get("tlsCa"):
             print(f"# would save {origin}'s listener CA trust chain to {files['tlsCa']}")
         print(f"# key proof {files['keyProof']}; management calls set rejectUnauthorized false")
-        for call in plan_for(files, base, args["test_user"], key_json):
-            print(f"{call['method']} {call['path']}  # {call['when']}: {call['why']}\n{json.dumps(call.get('body') or {}, indent=2)}")
+        print("# the create call carries the public key; it is not printed")
+        for call in plan_for(files, base, args["test_user"], "<the public key>"):
+            print(f"{call['method']} {call['path']}  # {call['when']}: {call['why']}")
         if args["pep"]:
             for line in pep_plan(files, base, args["pep_name"], args["pep"]):
                 print(line)
         return 0
+    try:
+        key_json = key_json_of(args["config"])
+    except Exception as err:
+        raise RuntimeError(f"the client key could not be read ({err}). Generate the key at the privateKey path first.") from err
     if files.get("tlsCa"):
         chain = save_trust_chain(origin, files["tlsCa"])
         print(f"Saved {origin}'s listener CA trust chain ({chain['count']} certificate(s)) to {files['tlsCa']}")

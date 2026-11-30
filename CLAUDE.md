@@ -29,7 +29,7 @@ Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/tes
 - `demo/app.py` the HTTP demo, including `/attribute-protected`, `/orders/<id>` and `/pep-status` when a `pep` section is configured; `demo/gnap.json` the sample configuration (no `pep` section until the install script's `--pep`)
 - `docs/remote-pep.md` how to configure and call the embedded PEP
 - `scripts/configure_iya_sts.py` registers the app, and with `--pep` the PEP account, key, catalogue row and policy; it writes the listener CA trust chain to the file `tlsCa` names; `scripts/trust_chain.py` holds `save_trust_chain()` and refreshes that file; `scripts/redirects.py` supports it; `scripts/live_ui_browser.py` is the Playwright check
-- Scripts never print a secret: a generated test-user password goes to `demo/generated/<user>.password` (created 0600) and only the path is printed; no trace line carries a URL or value derived from a password; secrets reach `docker run` as `-e NAME` from the child environment; every `ssl.SSLContext` sets `minimum_version = TLSv1_2`
+- Scripts never print a secret: a generated test-user password goes to `demo/generated/<user>.password` (created 0600) and only the path is printed; `--dry-run` does not read the client key and does not print request bodies; no trace line carries a URL or value derived from a password; secrets reach `docker run` as `-e NAME` from the child environment; every `ssl.SSLContext` sets `minimum_version = TLSv1_2`
 
 ## The iya-sts trust chain (`tlsCa`)
 
