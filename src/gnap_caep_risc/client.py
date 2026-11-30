@@ -11,6 +11,7 @@ import json
 import os
 import re
 import time
+from collections import deque
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .codec import b64url, dumps, is_number
@@ -25,6 +26,7 @@ from .keys import public_key_object
 from .subject import person_from
 
 FRONT_CHANNEL = ("access_token", "id_token", "token", "value", "continue", "refresh_token")
+REVOKED_REMEMBERED = 10_000
 
 
 class Continuation:
@@ -117,14 +119,17 @@ class GnapClient:
         self._jwks = None
         self._pending = {}
         self._used = {}
+        self._revoked = deque()
 
     @classmethod
     def from_file(cls, path):
-        return cls(read_config_file(path))
+        return cls.create(read_config_file(path))
 
     @classmethod
     def create(cls, config):
-        return cls(config)
+        client = cls(config)
+        client._start_pep()
+        return client
 
     @staticmethod
     def resolve(raw, base_dir):
@@ -141,6 +146,9 @@ class GnapClient:
     @property
     def instance_id(self):
         return self._instance_id
+
+    def pep(self):
+        return getattr(self.config, "pep", None)
 
     def tls(self):
         out = {}
@@ -256,6 +264,57 @@ class GnapClient:
             raise GnapError("protocol", "this grant has no continuation, so it cannot be revoked")
         self._check_same_origin(grant.continuation.uri, "continue.uri")
         self._signed_json("DELETE", grant.continuation.uri, token=grant.continuation.access_token)
+        self.remember_revoked(grant.continuation.uri)
+
+    def decide(self, person, access):
+        """One access for the person a grant named. This does not throw.
+
+        With no ``pep`` section the answer is unavailable: nothing here permits
+        by default.
+        """
+        from .pep import deny, subject_for, unavailable
+        if person is None:
+            return deny("the grant names no subject")
+        if self.pep() is None:
+            return unavailable("no pep section is configured")
+        try:
+            return self.pep().decide(subject_for(person), access)
+        except Exception as err:
+            why = str(err).strip() or "the PEP could not decide"
+            return unavailable(why)
+
+    def decide_grant(self, grant, access):
+        """``decide`` for a grant's subject. An ended grant is denied without asking."""
+        from .pep import deny
+        if grant is None or getattr(grant, "subject", None) is None:
+            return deny("the grant names no subject")
+        continuation = getattr(grant, "continuation", None)
+        if continuation is not None and continuation.uri in self._revoked:
+            return deny("the grant was revoked")
+        expires_at = getattr(grant, "expires_at", None)
+        if expires_at is not None and expires_at <= time.time() * 1000:
+            return deny("the grant's access token has expired")
+        return self.decide(grant.subject, access)
+
+    def remember_revoked(self, uri):
+        """Records a continuation URI ``decide_grant`` treats as revoked."""
+        if not uri:
+            return
+        if len(self._revoked) >= REVOKED_REMEMBERED:
+            self._revoked.popleft()
+        self._revoked.append(uri)
+
+    def _start_pep(self):
+        pep = self.pep()
+        if pep is None:
+            return
+        try:
+            pep.start()
+        except GnapError:
+            raise
+        except Exception as err:
+            from .pep import _detail
+            raise GnapError("config", _detail(err) or "the PEP did not start", cause=err) from err
 
     def ensure_fresh(self, grant, now=None):
         now = time.time() * 1000 if now is None else now
