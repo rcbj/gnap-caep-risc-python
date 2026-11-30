@@ -3,6 +3,7 @@
 
 """Which local sessions belong to which person and which provider session."""
 
+import threading
 import time
 
 
@@ -25,11 +26,23 @@ def _epoch(value):
 
 
 class MemorySessionIndex:
+    """One process's memory, bounded: expired sessions go first, then the oldest.
+
+    Thread-safe: the receiver's poll thread looks sessions up while request
+    threads add and remove them, and a lookup also drops expired entries, so
+    every method holds one lock. A replacement index must be thread-safe too.
+    """
+
     def __init__(self, max_sessions=100_000):
         self._sessions = {}
         self._max = max_sessions
+        self._lock = threading.RLock()
 
     def add(self, session: TrackedSession):
+        with self._lock:
+            self._add(session)
+
+    def _add(self, session: TrackedSession):
         if len(self._sessions) >= self._max and session.local_id not in self._sessions:
             now = time.time() * 1000
             for key, value in list(self._sessions.items()):
@@ -47,9 +60,14 @@ class MemorySessionIndex:
         )
 
     def remove(self, local_id):
-        self._sessions.pop(local_id, None)
+        with self._lock:
+            self._sessions.pop(local_id, None)
 
     def get(self, local_id):
+        with self._lock:
+            return self._get(local_id)
+
+    def _get(self, local_id):
         session = self._sessions.get(local_id)
         if session is None:
             return None
@@ -59,6 +77,10 @@ class MemorySessionIndex:
         return session
 
     def snapshot(self):
+        with self._lock:
+            return self._snapshot()
+
+    def _snapshot(self):
         now = time.time() * 1000
         out = []
         for key, value in list(self._sessions.items()):
@@ -69,6 +91,10 @@ class MemorySessionIndex:
         return out
 
     def _find(self, match):
+        with self._lock:
+            return self._find_held(match)
+
+    def _find_held(self, match):
         now = time.time() * 1000
         out = []
         for key, value in list(self._sessions.items()):

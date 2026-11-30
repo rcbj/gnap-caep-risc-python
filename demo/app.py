@@ -22,6 +22,8 @@ import json
 import os
 import secrets
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -30,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from gnap_caep_risc import GnapClient, GnapError, MemorySessionIndex, SignalsReceiver, tracked_from_person  # noqa: E402
+from gnap_caep_risc import EVENT, GnapClient, GnapError, MemorySessionIndex, SignalsReceiver, tracked_from_person  # noqa: E402
 from gnap_caep_risc.pep import decision_http_status, decision_why, make_access, status_view  # noqa: E402
 from redirects import redirects_for  # noqa: E402
 
@@ -57,21 +59,23 @@ PORT = int(os.environ.get("PORT") or 3000)
 
 GNAP = None
 GNAP_ERROR = None
+# Each browser's sign-in, keyed by its own gsid cookie. Never a process-wide
+# "current" or "latest" user.
 SESSION = {}
 RECEIVER = None
 RECEIVER_STATE = ""
-LATEST = None
 EVENTS = []
-
-
-class _SessionIndex(MemorySessionIndex):
-    """An ending event names an IdP session. A sign-in that recorded none still ends."""
-
-    def by_idp_session(self, idp_session):
-        found = super().by_idp_session(idp_session)
-        if found:
-            return found
-        return self._find(lambda session: not session.idp_session)
+# The receiver's session index, kept so the demo can match an ending event
+# by its subject.
+INDEX = MemorySessionIndex()
+# The client, the receiver and the application's own grant are each built
+# once; a lock and a second look keep two requests from building two.
+_GNAP_LOCK = threading.Lock()
+_RECEIVER_LOCK = threading.Lock()
+_APP_GRANT_LOCK = threading.Lock()
+_APP_GRANT = None
+# A grant this close to its expiry is replaced before the stream is polled.
+_APP_GRANT_MARGIN_MS = 30_000
 
 
 def _b64(data: bytes) -> str:
@@ -132,14 +136,76 @@ def read_raw():
 
 def client():
     global GNAP, GNAP_ERROR
-    if GNAP is None:
-        try:
-            GNAP = GnapClient.create(GnapClient.resolve(read_raw(), str(CONFIG.parent)))
-            GNAP_ERROR = None
-        except Exception as err:
-            GNAP_ERROR = f"{err.code}: {err}" if isinstance(err, GnapError) else str(err)
-            raise
-    return GNAP
+    built = GNAP
+    if built is not None:
+        return built
+    with _GNAP_LOCK:
+        if GNAP is None:
+            try:
+                GNAP = GnapClient.create(GnapClient.resolve(read_raw(), str(CONFIG.parent)))
+                GNAP_ERROR = None
+            except Exception as err:
+                GNAP_ERROR = f"{err.code}: {err}" if isinstance(err, GnapError) else str(err)
+                raise
+        return GNAP
+
+
+def application_grant():
+    """The application's own client-only grant (no person, no interaction),
+    which the Shared Signals stream is polled with. Single-flight: one request
+    when it is missing or about to expire, shared by every caller."""
+    global _APP_GRANT
+    grant = _APP_GRANT
+    if grant is not None and not _expiring(grant):
+        return grant
+    with _APP_GRANT_LOCK:
+        grant = _APP_GRANT
+        if grant is not None and not _expiring(grant):
+            return grant
+        started = client().request_grant(subject=False, interact=False)
+        if started.grant is None:
+            raise GnapError("protocol", "the grant server did not issue the application its own grant without interaction (gnapSkipInteraction)")
+        _APP_GRANT = started.grant
+        return _APP_GRANT
+
+
+def _expiring(grant):
+    expires_at = getattr(grant, "expires_at", None)
+    return expires_at is not None and expires_at - _APP_GRANT_MARGIN_MS <= time.time() * 1000
+
+
+def _ssf_headers(request):
+    return client().authorization_headers(application_grant(), request["method"], request["url"], request.get("body"))
+
+
+def _end_local(ids):
+    """Ends these local sessions everywhere: the page's and the stream's."""
+    for one in ids:
+        SESSION.pop(one, None)
+        if RECEIVER is not None:
+            try:
+                RECEIVER.untrack(one)
+            except Exception as err:
+                print(f"ssf: untrack: {err}")
+
+
+def _end_unmatched(event):
+    """iya-sts names its sign-on session in a session-revoked event, and a
+    GNAP sign-in that recorded no IdP session id matches no session by it.
+    Such a sign-in ends when the event's subject is its person (or email);
+    nobody else's does."""
+    if event.type != EVENT.session_revoked or event.sessions:
+        return
+    subject = event.subject or {}
+    ids = []
+    if subject.get("person"):
+        ids.extend(INDEX.by_person(subject["person"]))
+    elif subject.get("email"):
+        ids.extend(INDEX.by_email(subject["email"]))
+    ids = [one for one in ids if not getattr(INDEX.get(one), "idp_session", None)]
+    if ids:
+        print(f"ssf: a session-revoked for its person ended {len(ids)} local session(s) with no IdP session id")
+        _end_local(ids)
 
 
 def try_client():
@@ -164,6 +230,7 @@ def _signals_wanted():
 
 def _remember_event(event):
     EVENTS.append({"type": event.type, "jti": event.jti})
+    _end_unmatched(event)
 
 
 def _subject_label(person):
@@ -181,21 +248,22 @@ def _subject_label(person):
     return None
 
 
-def _watch(local_id, grant, person):
-    global RECEIVER, RECEIVER_STATE, LATEST
-    LATEST = grant
+def start_receiver():
+    """Starts the Shared Signals receiver once, authenticated with the
+    application's own grant. A failed start is tried again by the next
+    sign-in."""
+    global RECEIVER, RECEIVER_STATE
     wanted = _signals_wanted()
     if not wanted:
         if not RECEIVER_STATE:
             RECEIVER_STATE = "not configured (no ssf block in the configuration file)"
-        return
-    if RECEIVER is None:
+        return None
+    if RECEIVER is not None:
+        return RECEIVER
+    with _RECEIVER_LOCK:
+        if RECEIVER is not None:
+            return RECEIVER
         interval = wanted.get("pollIntervalMs") or 5000
-
-        def headers(request):
-            if LATEST is None:
-                return {}
-            return client().authorization_headers(LATEST, request["method"], request["url"], request.get("body"))
 
         def ended(ids, event):
             for one in ids:
@@ -206,24 +274,28 @@ def _watch(local_id, grant, person):
             wanted["transmitter"],
             ended,
             tls=gnap.tls(),
-            headers=headers,
+            headers=_ssf_headers,
             description=f"gnap-caep-risc demo ({gnap.config.application})",
             poll_interval_ms=interval,
-            session_index=_SessionIndex(),
+            session_index=INDEX,
             add_subjects=getattr(gnap.config, "add_subjects", True),
         )
         if gnap.pep() is not None:
             receiver.use_pep(gnap.pep())
         receiver.on("*", _remember_event)
-        RECEIVER = receiver
         try:
             receiver.start()
             stream = receiver.stream or {}
             RECEIVER_STATE = f"polling stream {stream.get('stream_id')} at {wanted['transmitter']}"
+            RECEIVER = receiver
         except Exception as err:
             print(f"ssf: not started: {err}")
-            RECEIVER = None
             RECEIVER_STATE = f"not running: {err}"
+        return RECEIVER
+
+
+def _watch(local_id, grant, person):
+    start_receiver()
     if RECEIVER is None or person is None or not local_id:
         return
     if not getattr(person, "sid", None):
@@ -471,7 +543,7 @@ class Demo(BaseHTTPRequestHandler):
         SESSION[local] = {"person": grant.subject, "grant": grant}
         if grant.subject is not None:
             _watch(local, grant, grant.subject)
-        cookies = [f"gsid={seal({'id': local})}; Path=/; HttpOnly; SameSite=Lax"]
+        cookies = [f"gsid={seal({'id': local})}; Path=/; HttpOnly; SameSite=Lax{_secure()}"]
         if extra:
             cookies.append(extra)
         self._send(303, "", {"location": "/", "set-cookie": cookies, "cache-control": "no-store"})
@@ -494,7 +566,7 @@ class Demo(BaseHTTPRequestHandler):
                     print(f"revoke: {err}")
         self._send(303, "", {
             "location": "/",
-            "set-cookie": "gsid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+            "set-cookie": f"gsid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{_secure()}",
             "cache-control": "no-store",
         })
 
@@ -509,7 +581,24 @@ class Demo(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": str(err)}), {"content-type": "application/json"})
 
 
+def _secure():
+    """"; Secure" when the demo is served over https: its finish URI's scheme,
+    else PUBLIC_URL's."""
+    gnap = try_client()
+    finish = (getattr(gnap.config, "finish_uri", "") or "") if gnap is not None else ""
+    origin = finish or PUBLIC_URL
+    return "; Secure" if origin.startswith("https:") else ""
+
+
 def main():
+    # The client and the receiver are built before the server listens; when
+    # the grant server is not ready yet, the first request that needs either
+    # builds it, under its lock.
+    try:
+        client()
+        start_receiver()
+    except Exception as err:
+        print(f"not ready yet: {err}")
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Demo)
     print(f"gnap-caep-risc demo on port {PORT}, configuration {CONFIG}")
     try:

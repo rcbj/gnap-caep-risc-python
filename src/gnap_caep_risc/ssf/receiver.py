@@ -77,6 +77,12 @@ class SignalsReceiver:
         self._pep = None
         self._pep_stream_state = None
         self._added = set()
+        # Held across a change to the index and the Add or Remove Subject it
+        # causes, so a track and an untrack of the same person are applied in
+        # one order and the transmitter's last word on a person matches the
+        # index. Re-entrant: a replacement removes one subject and adds one.
+        self._subjects_lock = threading.RLock()
+        self._timer_lock = threading.Lock()
 
     @property
     def stream(self):
@@ -108,17 +114,19 @@ class SignalsReceiver:
         self.on(event, handler)
 
     def track(self, session):
-        replaced = self._index.get(session.local_id)
-        self._index.add(session)
-        if replaced is not None:
-            self._subject_gone(replaced)
-        self._subject_added(session)
+        with self._subjects_lock:
+            replaced = self._index.get(session.local_id)
+            self._index.add(session)
+            if replaced is not None:
+                self._subject_gone(replaced)
+            self._subject_added(session)
 
     def untrack(self, local_id):
-        gone = self._index.get(local_id)
-        self._index.remove(local_id)
-        if gone is not None:
-            self._subject_gone(gone)
+        with self._subjects_lock:
+            gone = self._index.get(local_id)
+            self._index.remove(local_id)
+            if gone is not None:
+                self._subject_gone(gone)
 
     def on(self, type, handler):
         self._handlers.setdefault(type, []).append(handler)
@@ -208,17 +216,21 @@ class SignalsReceiver:
             application = self._pep_application()
             if application:
                 self._add_subject({"format": "opaque", "id": application}, "the application its PEP hears about")
-        for session in self._index.snapshot():
-            self._subject_added(session)
+        with self._subjects_lock:
+            for session in self._index.snapshot():
+                self._subject_added(session)
         self._running = True
         delivered = self._stream.get("events_delivered") or []
         self._log.info(f"ssf: polling stream {self._stream.get('stream_id')} at {endpoint}, delivering {len(delivered)} event type(s)")
         self._loop()
 
     def stop(self):
-        self._running = False
-        timer = self._timer
-        self._timer = None
+        # Under _timer_lock, so a poll finishing now cannot arm a timer after
+        # this cancels the last one.
+        with self._timer_lock:
+            self._running = False
+            timer = self._timer
+            self._timer = None
         if timer is not None:
             timer.cancel()
         self._note_pep(event_stream("DOWN"))
@@ -234,11 +246,12 @@ class SignalsReceiver:
         except Exception as err:
             self._log.warn(f"ssf: poll failed: {err}")
             delay = min(self._poll_interval_ms * 4, 60_000)
-        if self._running:
-            timer = threading.Timer(delay / 1000, self._loop)
-            timer.daemon = True
-            self._timer = timer
-            timer.start()
+        with self._timer_lock:
+            if self._running:
+                timer = threading.Timer(delay / 1000, self._loop)
+                timer.daemon = True
+                self._timer = timer
+                timer.start()
 
     def poll_once(self) -> bool:
         with self._gate:
@@ -334,14 +347,15 @@ class SignalsReceiver:
                     self._log.error(f"ssf: onEndSessions threw for {type} (SET {jti} is still acknowledged): {err}")
                     event.ended = False
                 if event.ended:
-                    gone = []
-                    for local_id in sessions:
-                        one = self._index.get(local_id)
-                        if one is not None:
-                            gone.append(one)
-                        self._index.remove(local_id)
-                    for one in gone:
-                        self._subject_gone(one)
+                    with self._subjects_lock:
+                        gone = []
+                        for local_id in sessions:
+                            one = self._index.get(local_id)
+                            if one is not None:
+                                gone.append(one)
+                            self._index.remove(local_id)
+                        for one in gone:
+                            self._subject_gone(one)
             for handler in [*(self._handlers.get(type) or []), *(self._handlers.get("*") or [])]:
                 try:
                     handler(event)
