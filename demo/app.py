@@ -31,6 +31,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from gnap_caep_risc import GnapClient, GnapError, MemorySessionIndex, SignalsReceiver, tracked_from_person  # noqa: E402
+from gnap_caep_risc.pep import decision_http_status, decision_why, make_access, status_view  # noqa: E402
 from redirects import redirects_for  # noqa: E402
 
 CONFIG = Path(os.environ.get("GNAP_CONFIG") or (HERE / "gnap.json"))
@@ -166,8 +167,13 @@ def _remember_event(event):
 
 
 def _subject_label(person):
+    """The username a page shows: the assertion's username, then preferred_username, never sub first."""
     if person is None:
         return None
+    claims = getattr(person, "claims", None) or {}
+    username = claims.get("username") if isinstance(claims, dict) else None
+    if isinstance(username, str) and username:
+        return username
     for name in ("preferred_username", "email", "name", "uid", "sub"):
         value = getattr(person, name, None)
         if isinstance(value, str) and value:
@@ -195,15 +201,19 @@ def _watch(local_id, grant, person):
             for one in ids:
                 SESSION.pop(one, None)
 
+        gnap = client()
         receiver = SignalsReceiver(
             wanted["transmitter"],
             ended,
-            tls=client().tls(),
+            tls=gnap.tls(),
             headers=headers,
-            description=f"gnap-caep-risc demo ({client().config.application})",
+            description=f"gnap-caep-risc demo ({gnap.config.application})",
             poll_interval_ms=interval,
             session_index=_SessionIndex(),
+            add_subjects=getattr(gnap.config, "add_subjects", True),
         )
+        if gnap.pep() is not None:
+            receiver.use_pep(gnap.pep())
         receiver.on("*", _remember_event)
         RECEIVER = receiver
         try:
@@ -221,21 +231,45 @@ def _watch(local_id, grant, person):
     RECEIVER.track(tracked_from_person(local_id, person, grant.expires_at))
 
 
-def _page(title, body):
+def _pep_on():
+    gnap = try_client()
+    return gnap is not None and gnap.pep() is not None
+
+
+def _shell(title, body, signed_in=False, who=""):
+    nav = ""
+    menu = ""
+    if signed_in:
+        links = ['<a href="/">Demo home</a>']
+        if _pep_on():
+            links.append('<a href="/attribute-protected">Attribute-protected</a>')
+            links.append('<a href="/orders/42">Order 42</a>')
+        nav = '<nav class="site-nav">' + "".join(links) + "</nav>"
+        label = _esc(who) if who else "Account"
+        menu = (
+            f'<details class="acct-menu"><summary>{label}</summary>'
+            '<form action="/logout" method="post"><button type="submit">Sign out</button></form>'
+            "</details>"
+        )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{title}</title>
+<title>{_esc(title)}</title>
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+<header>{nav}{menu}</header>
 <main>
 {body}
 </main>
 </body>
 </html>
 """
+
+
+def _page(title, body):
+    return _shell(title, body)
 
 
 def _esc(value):
@@ -291,6 +325,9 @@ class Demo(BaseHTTPRequestHandler):
             if path == "/live-status" and method == "GET":
                 self._live_status()
                 return
+            if path == "/pep-status" and method == "GET":
+                self._pep_status()
+                return
             if path == "/styles.css" and method == "GET":
                 self._static("styles.css", "text/css; charset=utf-8")
                 return
@@ -312,6 +349,15 @@ class Demo(BaseHTTPRequestHandler):
             if path == "/gnap/push" and method == "POST":
                 self._push()
                 return
+            if path == "/attribute-protected":
+                self._protected(method, "read", "attribute-protected", "")
+                return
+            if path.startswith("/orders/"):
+                order_id = path[len("/orders/"):]
+                if order_id and "/" not in order_id:
+                    action = "read" if method == "GET" else "write"
+                    self._protected(method, action, "order", order_id)
+                    return
             self._send(404, _page("Not found", "<h1>Not found</h1>"))
         except Exception as err:
             print(err)
@@ -333,20 +379,58 @@ class Demo(BaseHTTPRequestHandler):
             "receiver": RECEIVER_STATE,
             "events": [{"type": item.get("type"), "jti": item.get("jti")} for item in list(EVENTS)],
         }
+        gnap = try_client()
+        if gnap is not None and gnap.pep() is not None:
+            body["pep"] = status_view(gnap.pep())
         self._send(200, json.dumps(body), {"content-type": "application/json", "cache-control": "no-store"})
+
+    def _pep_status(self):
+        if not self._session():
+            self._send(401, json.dumps({"error": "sign in first"}), {"content-type": "application/json", "cache-control": "no-store"})
+            return
+        gnap = try_client()
+        view = status_view(gnap.pep()) if gnap is not None and gnap.pep() is not None else {}
+        body = {
+            "registered": bool(view.get("registered")),
+            "mode": view.get("mode") or "",
+            "policy": {"held": bool(view.get("holdsPolicy"))},
+        }
+        self._send(200, json.dumps(body), {"content-type": "application/json", "cache-control": "no-store"})
+
+    def _protected(self, method, action, resource_type, resource_id):
+        session = self._session()
+        if not session:
+            self._send(401, _page("Sign in first", '<h1>Sign in first</h1><p><a class="button primary" href="/login">Sign in</a></p>'), {"cache-control": "no-store"})
+            return
+        person = session["person"]
+        who = _subject_label(person) or getattr(person, "sub", "") or ""
+        decision = client().decide_grant(session["grant"], make_access(action, resource_type, resource_id))
+        status = decision_http_status(decision)
+        if resource_type == "attribute-protected":
+            text = "The PEP permitted it: your attr1 is abc123." if status == 200 else "The PEP denied it."
+            title = "Attribute-protected"
+        elif action == "write":
+            text = f"The PEP denied <code>write</code> on order {_esc(resource_id)}" if status != 200 else "The PEP permitted read."
+            title = f"Order {resource_id}"
+        else:
+            text = "The PEP permitted read." if status == 200 else "The PEP denied it."
+            title = f"Order {resource_id}"
+        why = "" if status == 200 else f"<p>{_esc(decision_why(decision))}</p>"
+        body = f"<h1>{_esc(title)}</h1><p>{text}</p>{why}"
+        self._send(status, _shell(title, body, signed_in=True, who=who), {"cache-control": "no-store"})
 
     def _home(self):
         gnap = try_client()
         session = self._session()
         if session:
             person = session["person"]
-            who = _esc(getattr(person, "email", None) or getattr(person, "name", None) or person.sub)
-            body = f"<h1>Signed in</h1><p>{who}</p><form method=\"post\" action=\"/logout\"><button type=\"submit\">Sign out</button></form>"
-            self._send(200, _page("Signed in", body))
+            who = _subject_label(person) or getattr(person, "sub", "") or ""
+            body = f"<h1>Signed in as {_esc(who)}</h1>"
+            self._send(200, _shell("Signed in", body, signed_in=True, who=who), {"cache-control": "no-store"})
             return
         problem = "" if gnap else f"<p>The GNAP client is not configured yet: {_esc(GNAP_ERROR or 'the key could not be read')}. Generate the key at the privateKey path, then run scripts/configure_iya_sts.py.</p>"
-        link = '<p><a class="button" href="/login">Sign in with GNAP</a></p>' if gnap else ""
-        self._send(200, _page("GNAP demo", f"<h1>GNAP CAEP RISC demo</h1>{problem}{link}"))
+        link = '<p><a class="button primary" href="/login">Sign in</a></p>' if gnap else ""
+        self._send(200, _page("GNAP demo", f"<h1>GNAP CAEP RISC demo</h1>{problem}{link}"), {"cache-control": "no-store"})
 
     def _login(self):
         try:
@@ -433,6 +517,11 @@ def main():
     except KeyboardInterrupt:
         if RECEIVER is not None:
             RECEIVER.stop()
+        if GNAP is not None and GNAP.pep() is not None:
+            try:
+                GNAP.pep().stop()
+            except Exception:
+                pass
         server.shutdown()
 
 

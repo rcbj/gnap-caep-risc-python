@@ -49,6 +49,25 @@ class MemorySessionIndex:
     def remove(self, local_id):
         self._sessions.pop(local_id, None)
 
+    def get(self, local_id):
+        session = self._sessions.get(local_id)
+        if session is None:
+            return None
+        if session.expires_at is not None and session.expires_at <= time.time() * 1000:
+            del self._sessions[local_id]
+            return None
+        return session
+
+    def snapshot(self):
+        now = time.time() * 1000
+        out = []
+        for key, value in list(self._sessions.items()):
+            if value.expires_at is not None and value.expires_at <= now:
+                del self._sessions[key]
+                continue
+            out.append(value)
+        return out
+
     def _find(self, match):
         now = time.time() * 1000
         out = []
