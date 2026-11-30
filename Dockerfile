@@ -28,7 +28,7 @@ RUN git clone --depth 1 --branch develop https://github.com/rcbj/iya-pep-python.
 
 # The browser of `scripts/live_iya_sts.py --ui`. Only that run builds this
 # stage (`--target ui-browser`). It is not the default image.
-FROM mcr.microsoft.com/playwright/python:v1.49.0-noble AS ui-browser
+FROM mcr.microsoft.com/playwright/python:v1.65.2-noble AS ui-browser
 RUN pip3 install --no-cache-dir --break-system-packages playwright==1.49.0
 WORKDIR /ui
 COPY scripts/live_ui_browser.py live_ui_browser.py
