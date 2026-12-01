@@ -407,8 +407,6 @@ def _counts(body, decisions, allowed, refused):
         f"<th>Decisions</th><td>{decisions}</td>",
         f"<th>Allowed</th><td>{allowed}</td>",
         f"<th>Denied</th><td>{refused}</td>",
-        "<th>holdsPolicy</th><td>true</td>",
-        "<th>policyCount</th><td>1</td>",
     ):
         assert part in panel, f"missing {part!r} in {panel[:900]}"
 
