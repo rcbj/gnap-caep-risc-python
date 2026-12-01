@@ -207,7 +207,7 @@ def _local_client(table, group, realm):
     obligations = [item for item in table.get("supportedObligations") or [] if isinstance(item, str)]
     doc = {
         "grantEndpoint": realm.realm() + "/gnap",
-        "application": "gnap-caep-risc-demo",
+        "application": "gnap-caep-risc-python-demo",
         "privateKey": client_key.private_key_pem,
         "keyProof": "httpsig",
         "allowInsecure": True,

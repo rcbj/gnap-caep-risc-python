@@ -324,7 +324,7 @@ def _client(state, proof, extra=None):
     body = {
         "grantEndpoint": f"{state.base}/gnap",
         "idTokenIssuer": state.base,
-        "application": "gnap-caep-risc-demo",
+        "application": "gnap-caep-risc-python-demo",
         "display": {"name": "GNAP CAEP RISC demo", "uri": "http://127.0.0.1:3000/"},
         "access": ["ssf.read", "ssf.manage"],
         "subIdFormats": ["iss_sub", "account", "opaque"],
@@ -453,7 +453,7 @@ def test_refuses_bearer_bad_audience_and_a_subject_that_does_not_match(stub):
     digest2 = finish_hash(next_request["interact"]["finish"]["nonce"], "ref-a", f"{stub.base}/gnap")
     with pytest.raises(GnapError, match="id_token is for"):
         audience.finish_redirect({"hash": digest2, "interact_ref": "ref-a"}, [next_result.pending.id])
-    stub.behavior.aud = "gnap-caep-risc-demo"
+    stub.behavior.aud = "gnap-caep-risc-python-demo"
     stub.behavior.iss_sub = "other-user"
     stub.behavior.sub = "user-1"
     third_result, third = _started(gnap, stub)
@@ -465,7 +465,7 @@ def test_refuses_bearer_bad_audience_and_a_subject_that_does_not_match(stub):
 
 
 def test_accepts_the_application_identifier_as_the_id_token_audience(stub):
-    stub.behavior.aud = "gnap-caep-risc-demo"
+    stub.behavior.aud = "gnap-caep-risc-python-demo"
     stub.behavior.sub = "user-2"
     stub.behavior.iss_sub = None
     stub.behavior.bearer = False
