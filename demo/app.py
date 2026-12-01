@@ -5,10 +5,11 @@
 
 GET  /healthz      200 and the body ok. This does not read the client key.
 GET  /live-status  JSON: signedIn, subject, receiver, and accepted events. No tokens.
-GET  /             a page with a sign-in control, or the signed-in page
+GET  /             a page with a sign-in control, or the signed-in page (three tabs)
 GET  /login        starts a grant and redirects the browser
 GET  /callback     finishes the redirect
 POST /logout       signs this browser out of this application
+POST /signals/verify  asks the receiver for a verification event
 POST /gnap/push    a push finish
 
 PORT is the bind port (default 3000). A loopback finish URI and display URI follow that port.
@@ -348,6 +349,139 @@ def _esc(value):
     return (str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def _fact_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        return str(value)
+    return json.dumps(value, default=str, separators=(",", ":"))
+
+
+def _tabs(active, count):
+    def tab(name, label):
+        current = ' aria-current="page"' if name == active else ""
+        selected = "true" if name == active else "false"
+        return f'<a class="page-tab" role="tab" href="/?tab={name}" aria-selected="{selected}"{current}>{label}</a>'
+
+    shown = f'<span class="count" id="signal-count">{count or ""}</span>'
+    return (
+        '<nav class="page-tabs" role="tablist" aria-label="Sections">'
+        + tab("identity", "Identity")
+        + tab("events", "CAEP &amp; RISC events " + shown)
+        + tab("pep", "Policy enforcement")
+        + "</nav>"
+    )
+
+
+def _panel(tab, content):
+    return f'<div role="tabpanel" id="panel" data-tab="{tab}">{content}</div>'
+
+
+def _events_panel(events, state, verify):
+    if verify == "sent":
+        notice = '<p class="notice">A verification event was requested; it appears below when the transmitter sends it.</p>'
+    elif verify in ("refused", "failed"):
+        notice = '<p class="problem">The transmitter refused the verification request.</p>'
+    else:
+        notice = ""
+    items = []
+    for event in reversed(list(events)):
+        event_type = event.get("type") if isinstance(event, dict) else ""
+        jti = event.get("jti") if isinstance(event, dict) else None
+        text = "" if event_type is None else str(event_type)
+        if "verification" in text.lower():
+            jti_row = f"<p><small>jti {_esc(jti)}</small></p>" if jti else ""
+            outcome = "about the stream: the verification this session asked for"
+            items.append(
+                f'<li class="log-item"><div class="log-top"><strong>{_esc(text)}</strong></div>'
+                f'<p class="log-outcome">{_esc(outcome)}</p>{jti_row}</li>'
+            )
+        else:
+            items.append(f"<li><p>{_esc(text)}</p></li>")
+    log = f'<ol class="log" id="log">{"".join(items)}</ol>'
+    empty = "" if items else '<p class="empty" id="log-empty">No CAEP or RISC event yet.</p>'
+    return (
+        f'<section class="card"><h2>Shared Signals stream</h2>{notice}'
+        f"<p><small>Shared Signals: {_esc(state)}</small></p>"
+        '<form method="post" action="/signals/verify" class="inline" id="verify-form">'
+        '<button type="submit">Request verification event</button></form></section>'
+        f'<section class="card"><h2>Event log</h2>{log}{empty}</section>'
+    )
+
+
+def _policy_panel(status):
+    """The public fields /live-status already puts under pep. No PEP is still a tab."""
+    if status is None:
+        return "<h2>Policy enforcement</h2><p>No policy enforcement point is configured.</p>"
+    if not isinstance(status, dict):
+        status = {"status": status}
+    rows = "".join(
+        f"<tr><th>{_esc(key)}</th><td>{_esc(_fact_text(value))}</td></tr>"
+        for key, value in status.items()
+    )
+    return f'<h2>Policy enforcement</h2><table class="facts">{rows}</table>'
+
+
+def _status_field(raw, *names):
+    if raw is None:
+        return None
+    for name in names:
+        if isinstance(raw, dict) and name in raw:
+            return raw[name]
+        if not isinstance(raw, dict) and hasattr(raw, name):
+            return getattr(raw, name)
+    return None
+
+
+def _pep_page_status():
+    gnap = try_client()
+    pep = None if gnap is None else gnap.pep()
+    if pep is None:
+        return None
+    # status_view is what /live-status publishes. The policy tab also shows the
+    # decision counters the PEP keeps, which that view leaves out.
+    view = dict(status_view(pep))
+    raw = pep.status() if callable(getattr(pep, "status", None)) else None
+    for key in ("decisions", "allowed", "refused", "denied"):
+        value = _status_field(raw, key)
+        if value is not None:
+            view[key] = value
+    return view
+
+
+def _identity_panel(person, who):
+    pairs = (
+        ("Subject", getattr(person, "sub", None)),
+        ("Issuer", getattr(person, "iss", None)),
+        ("Email", getattr(person, "email", None)),
+        ("Name", getattr(person, "name", None)),
+        ("Username", who),
+        ("acr", getattr(person, "acr", None)),
+    )
+    rows = "".join(
+        f"<tr><th>{_esc(name)}</th><td>{_esc(value)}</td></tr>"
+        for name, value in pairs
+        if isinstance(value, str) and value
+    )
+    if not rows:
+        return "<p>Signed in.</p>"
+    return f'<table class="facts">{rows}</table>'
+
+
+def _asked_tab(path):
+    query = parse_qs(urlsplit(path).query)
+    asked = (query.get("tab") or [""])[0]
+    tab = asked if asked in ("events", "pep") else "identity"
+    verify = (query.get("verify") or [""])[0]
+    return tab, verify
+
+
 class Demo(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -418,11 +552,15 @@ class Demo(BaseHTTPRequestHandler):
             if path == "/logout" and method == "POST":
                 self._logout()
                 return
+            if path == "/signals/verify" and method == "POST":
+                self._verify()
+                return
             if path == "/gnap/push" and method == "POST":
                 self._push()
                 return
             if path == "/attribute-protected":
-                self._protected(method, "read", "attribute-protected", "")
+                # attr1 is the resource the policy reads. An empty id is refused before the policy is asked.
+                self._protected(method, "read", "attribute-protected", "attr1")
                 return
             if path.startswith("/orders/"):
                 order_id = path[len("/orders/"):]
@@ -497,7 +635,15 @@ class Demo(BaseHTTPRequestHandler):
         if session:
             person = session["person"]
             who = _subject_label(person) or getattr(person, "sub", "") or ""
-            body = f"<h1>Signed in as {_esc(who)}</h1>"
+            tab, verify = _asked_tab(self.path)
+            events = list(EVENTS)
+            if tab == "events":
+                content = _events_panel(events, RECEIVER_STATE, verify)
+            elif tab == "pep":
+                content = _policy_panel(_pep_page_status())
+            else:
+                content = _identity_panel(person, who)
+            body = f"<h1>Signed in as {_esc(who)}</h1>{_tabs(tab, len(events))}{_panel(tab, content)}"
             self._send(200, _shell("Signed in", body, signed_in=True, who=who), {"cache-control": "no-store"})
             return
         problem = "" if gnap else f"<p>The GNAP client is not configured yet: {_esc(GNAP_ERROR or 'the key could not be read')}. Generate the key at the privateKey path, then run scripts/configure_iya_sts.py.</p>"
@@ -569,6 +715,24 @@ class Demo(BaseHTTPRequestHandler):
             "set-cookie": f"gsid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{_secure()}",
             "cache-control": "no-store",
         })
+
+    def _verify(self):
+        """POST /signals/verify. Calls SignalsReceiver.verify, then returns to the events tab."""
+        if not self._session():
+            self._send(303, "", {"location": "/", "cache-control": "no-store"})
+            return
+        outcome = "refused"
+        if RECEIVER is not None:
+            try:
+                RECEIVER.verify(secrets.token_urlsafe(12))
+                outcome = "sent"
+            except Exception as err:
+                print(f"ssf: verification request refused: {err}")
+        if "application/json" in (self.headers.get("accept") or ""):
+            status = 202 if outcome == "sent" else 502
+            self._send(status, json.dumps({"outcome": outcome}), {"content-type": "application/json", "cache-control": "no-store"})
+            return
+        self._send(303, "", {"location": f"/?tab=events&verify={outcome}", "cache-control": "no-store"})
 
     def _push(self):
         try:
