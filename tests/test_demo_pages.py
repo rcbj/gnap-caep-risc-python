@@ -105,17 +105,17 @@ def test_signed_in_home_has_three_tabs():
 
         demo.GNAP = SimpleNamespace(pep=lambda: _Pep(), config=demo.GNAP.config)
         status, policy = _get(port, "/?tab=pep", cookie)
-        assert "<th>mode</th><td>local</td>" in policy
-        assert "<th>registered</th><td>true</td>" in policy
-        assert "<th>decisions</th><td>4</td>" in policy
-        assert "<th>allowed</th><td>3</td>" in policy
-        assert "<th>refused</th><td>1</td>" in policy
+        assert "<th>Mode</th><td>local</td>" in policy
+        assert "<th>Registered</th><td>yes</td>" in policy
+        assert "<th>Decisions</th><td>4</td>" in policy
+        assert "<th>Allowed</th><td>3</td>" in policy
+        assert "<th>Denied</th><td>1</td>" in policy
+        assert 'id="pep-decisions"' in policy and 'id="pep-control-plane"' in policy
         assert "No policy enforcement point is configured." not in policy
         counted = demo._policy_panel({"mode": "local", "decisions": 4, "allowed": 3, "refused": 1, "denied": 0})
-        assert "<th>decisions</th><td>4</td>" in counted
-        assert "<th>allowed</th><td>3</td>" in counted
-        assert "<th>refused</th><td>1</td>" in counted
-        assert "<th>denied</th><td>0</td>" in counted
+        assert "<th>Decisions</th><td>4</td>" in counted
+        assert "<th>Allowed</th><td>3</td>" in counted
+        assert "<th>Denied</th><td>1</td>" in counted
 
         class _Receiver:
             def verify(self, state=None):
