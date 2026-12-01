@@ -80,7 +80,7 @@ def test_dry_run_does_not_read_or_print_the_client_key(tmp_path, capsys, monkeyp
     config = tmp_path / "gnap.json"
     config.write_text(json.dumps({
         "grantEndpoint": "https://idp.example/gnap",
-        "application": "gnap-caep-risc-demo",
+        "application": "gnap-caep-risc-python-demo",
         "keyProof": "httpsig",
         "privateKey": "file:generated/client.key",
         "finishUri": "http://127.0.0.1:9/callback",
@@ -107,7 +107,7 @@ def test_dry_run_does_not_read_or_print_the_client_key(tmp_path, capsys, monkeyp
     ])
     assert code == 0
     printed = capsys.readouterr().out
-    assert "POST https://idp.example/admin-api/applications/create  # create: register gnap-caep-risc-demo" in printed
+    assert "POST https://idp.example/admin-api/applications/create  # create: register gnap-caep-risc-python-demo" in printed
     assert "the create call carries the public key; it is not printed" in printed
     assert "would save https://idp.example's listener CA trust chain" in printed
     assert "BEGIN" not in printed
