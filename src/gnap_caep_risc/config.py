@@ -149,6 +149,7 @@ def resolve_config(raw, base_dir) -> ResolvedConfig:
         )
     tls_ca = read_trust(doc.get("tlsCa"), base)
     ssf = None
+    add_subjects = True
     if not signals_off:
         raw_ssf = doc.get("ssf") if isinstance(doc.get("ssf"), dict) else {}
         transmitter = raw_ssf.get("transmitter") or doc.get("transmitterIssuer")
@@ -157,9 +158,19 @@ def resolve_config(raw, base_dir) -> ResolvedConfig:
         if transmitter:
             if not (transmitter.startswith("https://") or transmitter.startswith("http://")):
                 raise GnapError("config", "ssf.transmitter must be an http(s) URL")
+            if "addSubjects" in raw_ssf and not isinstance(raw_ssf.get("addSubjects"), bool):
+                raise GnapError("config", "ssf.addSubjects must be true or false")
+            if isinstance(raw_ssf.get("addSubjects"), bool):
+                add_subjects = raw_ssf["addSubjects"]
             ssf = {"transmitter": transmitter}
             if raw_ssf.get("pollIntervalMs"):
                 ssf["pollIntervalMs"] = raw_ssf["pollIntervalMs"]
+    pep = None
+    if doc.get("pep") is not None:
+        if not isinstance(doc.get("pep"), dict):
+            raise GnapError("config", "pep must be an object")
+        from .pep import build as build_pep
+        pep = build_pep(doc["pep"], grant_endpoint, application, ssf is not None, tls_ca, base, key)
     display_in = doc.get("display") if isinstance(doc.get("display"), dict) else None
     display = None
     if display_in and (display_in.get("name") or display_in.get("uri")):
@@ -197,6 +208,10 @@ def resolve_config(raw, base_dir) -> ResolvedConfig:
     out.transaction_ttl_sec = doc["transactionTtlSec"] if "transactionTtlSec" in doc and doc["transactionTtlSec"] is not None else 600
     if ssf:
         out.ssf = ssf
+    out.add_subjects = add_subjects
+    out.addSubjects = add_subjects
+    if pep is not None:
+        out.pep = pep
     # JSON names are kept beside the attributes so a caller can read either shape.
     out.grantEndpoint = grant_endpoint
     out.idTokenIssuer = id_token_issuer

@@ -1,22 +1,38 @@
 # syntax=docker/dockerfile:1
 # `docker build --target test` runs the suite in this image.
 # The demo image below does not run it.
+# iya-pep is the optional pep extra, installed from the one commit
+# requirements-pep.txt pins (never a branch). git is how pip fetches it. A
+# fetch that fails is left failed; do not retry. The PEP tests need the
+# package, and a suite that skips them is not a pass.
 FROM python:3.11-slim AS test
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE VERSION ./
+COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
 COPY tests tests
 COPY scripts scripts
-COPY demo/gnap.json demo/gnap.json
-RUN pip install --no-cache-dir ".[dev]" && pytest
+COPY demo demo
+RUN pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest
 
 FROM python:3.11-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE VERSION ./
+COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir -r requirements-pep.txt ".[pep]"
+
+# The browser of `scripts/live_iya_sts.py --ui`. Only that run builds this
+# stage (`--target ui-browser`). It is not the default image.
+FROM mcr.microsoft.com/playwright/python:v1.65.2-noble AS ui-browser
+RUN pip3 install --no-cache-dir --break-system-packages playwright==1.49.0
+WORKDIR /ui
+COPY scripts/live_ui_browser.py live_ui_browser.py
+CMD ["python3", "/ui/live_ui_browser.py"]
 
 FROM python:3.11-slim
+# openssl issues the PEP key and, under product PKI trust, the client key.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /usr/local /usr/local
 COPY scripts scripts

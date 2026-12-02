@@ -178,7 +178,7 @@ def test_the_library_trusts_the_provider_through_the_saved_file(provider):
         with pytest.raises(GnapError):
             send(url)
         trust_chain.save_trust_chain(provider["origin"], str(demo / DEFAULT_TLS_CA))
-        pair = create_self_signed_key_pair("gnap-caep-risc-demo")
+        pair = create_self_signed_key_pair("gnap-caep-risc-python-demo")
         (demo / "generated" / "client.key").write_text(pair.private_key_pem, encoding="utf-8")
         (demo / "generated" / "client.crt").write_text(pair.certificate_pem, encoding="utf-8")
         config = resolve_config(json.loads((demo / "gnap.json").read_text(encoding="utf-8")), str(demo))

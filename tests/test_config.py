@@ -33,6 +33,24 @@ def test_defaults_access_and_fills_transmitter():
     assert on.ssf
 
 
+def test_add_subjects_stays_out_of_the_ssf_object():
+    resolved = resolve({"ssf": {"transmitter": "https://idp.example/tx", "addSubjects": False, "pollIntervalMs": 1500}})
+    assert resolved.ssf == {"transmitter": "https://idp.example/tx", "pollIntervalMs": 1500}
+    assert resolved.add_subjects is False
+    kept = resolve({"ssf": {"transmitter": "https://idp.example/tx"}})
+    assert kept.add_subjects is True
+    with pytest.raises(GnapError) as caught:
+        resolve({"ssf": {"transmitter": "https://idp.example/tx", "addSubjects": "no"}})
+    assert str(caught.value) == "ssf.addSubjects must be true or false"
+
+
+def test_pep_section_must_be_an_object():
+    with pytest.raises(GnapError) as caught:
+        resolve({"pep": "local"})
+    assert caught.value.code == "config"
+    assert str(caught.value) == "pep must be an object"
+
+
 def test_drops_ssf_rights_and_transmitter_when_signals_is_false():
     resolved = resolve({
         "signals": False,

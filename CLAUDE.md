@@ -16,19 +16,20 @@ done = gnap.finish_redirect(query, [started.pending.id])
 docker build --target test .
 ```
 
-The `test` stage runs `pip install --no-cache-dir ".[dev]" && pytest` in `python:3.11-slim`. GitHub Actions on a push uses that command. Do not run pytest on the host. The demo image does not run the suite.
+The `test` stage, in `python:3.11-slim`, installs `git`, then `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest`. `iya-pep` is the optional `pep` extra, named without a URL in `pyproject.toml` (PyPI refuses a git URL) and pinned to one commit in `requirements-pep.txt`, never a branch; bump the pin there. The `build` stage installs the same pin so the demo image can import `iya_pep`. A fetch that fails is left failed; do not retry. GitHub Actions on a push uses `docker build --target test .`. Do not run pytest on the host. The demo image does not run the suite.
 
-Tests use an in-process stub on 127.0.0.1. They do not start iya-sts.
+Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/test_authzen.py` and the PEP cases in `tests/test_pep.py` need the cloned package. They do not skip when it is missing.
 
-`python3 scripts/live_iya_sts.py` runs the install script in a scratch copy of this checkout (it writes the `tlsCa` chain), then builds the demo image (which carries the chain), starts it with `TLS_CA_REFRESH=0` and no CA mount, signs in to iya-sts, and checks a credential-change event and a session-revoked event on `GET /live-status`. The nightly workflow runs the unit suite and that script once every 24 hours. Its default ports are 18542 (iya-sts) and 18642 (demo); it refuses 3000, 8081 and 18481-18495. Push CI stays the unit suite.
+`python3 scripts/live_iya_sts.py` runs the install script in a scratch copy of this checkout (it writes the `tlsCa` chain), then builds the demo image (which carries the chain), starts it with `TLS_CA_REFRESH=0` and no CA mount, signs in to iya-sts, and checks a credential-change event and a session-revoked event on `GET /live-status`. `--pep` adds the central-then-local demo checks, `/attribute-protected`, and the policy-change-via-event check. `--ui` runs `scripts/live_ui_browser.py` in the Dockerfile `ui-browser` stage. The nightly workflow runs the unit suite and that script once every 24 hours, without `--pep`. Its default ports are 18542 (iya-sts) and 18642 (demo); it refuses 3000, 8081 and 18481-18495. Push CI stays the unit suite. Do not run the live script against a live iya-sts from the unit job.
 
 ## Layout
 
-- `src/gnap_caep_risc/` the client, key proofs (mtls, httpsig, jwsd), and `ssf/` (one poll stream)
-- `tests/` config, subject, client, the Shared Signals receiver, and `test_trust_chain.py` (the install script writes the whole chain to `tlsCa`'s path; the library trusts an HTTPS server through that file)
-- `demo/app.py` the HTTP demo; `demo/gnap.json` the sample configuration
-- `scripts/configure_iya_sts.py` registers the app and writes the listener CA trust chain to the file `tlsCa` names; `scripts/trust_chain.py` holds `save_trust_chain()` and refreshes that file; `scripts/redirects.py` supports it
-- Scripts never print a secret: a generated test-user password goes to `demo/generated/<user>.password` (created 0600) and only the path is printed; no trace line carries a URL or value derived from a password; secrets reach `docker run` as `-e NAME` from the child environment; every `ssl.SSLContext` sets `minimum_version = TLSv1_2`
+- `src/gnap_caep_risc/` the client, key proofs (mtls, httpsig, jwsd), `pep.py` (the embedded PEP, which imports `iya_pep` and does not vendor it), and `ssf/` (one poll stream)
+- `tests/` config, subject, client, the Shared Signals receiver, `test_pep.py`, `test_authzen.py` with `authzen_cases.json`, and `test_trust_chain.py` (the install script writes the whole chain to `tlsCa`'s path; the library trusts an HTTPS server through that file)
+- `demo/app.py` the HTTP demo, including `/attribute-protected`, `/orders/<id>` and `/pep-status` when a `pep` section is configured; `demo/gnap.json` the sample configuration (no `pep` section until the install script's `--pep`)
+- `docs/remote-pep.md` how to configure and call the embedded PEP
+- `scripts/configure_iya_sts.py` registers the app, and with `--pep` the PEP account, key, catalogue row and policy; it writes the listener CA trust chain to the file `tlsCa` names; `scripts/trust_chain.py` holds `save_trust_chain()` and refreshes that file; `scripts/redirects.py` supports it; `scripts/live_ui_browser.py` is the Playwright check
+- Scripts never print a secret: a generated test-user password goes to `demo/generated/<user>.password` (created 0600) and only the path is printed; `--dry-run` does not read the client key and does not print request bodies; no trace line carries a URL or value derived from a password; secrets reach `docker run` as `-e NAME` from the child environment; every `ssl.SSLContext` sets `minimum_version = TLSv1_2`
 
 ## The iya-sts trust chain (`tlsCa`)
 
