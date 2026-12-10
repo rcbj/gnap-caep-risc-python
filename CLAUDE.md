@@ -16,7 +16,7 @@ done = gnap.finish_redirect(query, [started.pending.id])
 docker build --target test .
 ```
 
-The `test` stage, in `python:3.11-slim`, installs `git`, then `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest`. `iya-pep` is the optional `pep` extra, named without a URL in `pyproject.toml` (PyPI refuses a git URL) and pinned to one commit in `requirements-pep.txt`, never a branch; bump the pin there. The `build` stage installs the same pin so the demo image can import `iya_pep`. A fetch that fails is left failed; do not retry. GitHub Actions on a push uses `docker build --target test .`. Do not run pytest on the host. The demo image does not run the suite.
+The `test` stage, in `python:3.11-slim`, installs `git`, then `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest`. `iya-pep` is the optional `pep` extra, named without a URL in `pyproject.toml` (PyPI refuses a git URL) and pinned to one commit in `requirements-pep.txt`, never a branch; bump the pin there. `iya-pep` 0.1.0 has been on PyPI since 2026-12-02; moving `requirements-pep.txt` from the commit to that version is owed. The `build` stage installs the same pin so the demo image can import `iya_pep`. A fetch that fails is left failed; do not retry. GitHub Actions on a push uses `docker build --target test .`. Do not run pytest on the host. The demo image does not run the suite.
 
 Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/test_authzen.py` and the PEP cases in `tests/test_pep.py` need the cloned package. They do not skip when it is missing.
 
@@ -56,3 +56,7 @@ Omitted or `true` keeps CAEP and RISC on, and the resolved configuration omits `
 MIT. Copyright (c) 2026 Iya CyberSecurity Solutions, LLC.
 
 `develop` and `main` must be the same commit. A pull request merged into `main` publishes the package to PyPI after the test workflow succeeds on that commit. A direct push does not. There is no API token: PyPI Trusted Publishing trades the workflow's GitHub OIDC token for a short-lived upload token, from the `pypi` environment, and PyPI holds the publisher for this repository and `publish.yml`. A release happens when the library's files changed since the last release's tag: `publish.yml` takes one patch above the highest published version, publishes it, and creates the matching tag and GitHub Release. A change to tests, the demo, or the docs releases nothing. To choose a version or start a new minor, raise `VERSION`; the version is stamped in CI and is not committed, so the manifests can trail what is published.
+
+## Notes another agent kept about this repository
+
+On rcbj's workstation the Grok agent records what it learns about this repository outside the repository: topic files under `~/.grok/memory-v2/` (the iya-sts and id-proto-debugger workspaces hold most of the library and iya-pep notes) and the full text of its sessions in `~/.grok/sessions/session_search.sqlite` (table `session_docs`). Before deciding something was never recorded, search them: `grep -ril TERM ~/.grok/memory-v2/workspaces/*/topics ~/.grok/memory-v2/global/topics`. They may be out of date; check what they say against this repository.
