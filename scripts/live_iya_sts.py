@@ -15,7 +15,7 @@ to 18495.
 
 --pep (or LIVE_PEP=1) adds the demo's embedded PEP. The install script sets it
 up (--pep central). The demo is checked on /orders/42 and /attribute-protected
-in central mode and then in local mode. A second test user, gnap-demo-denied,
+in central mode and then in local mode. A second test user, gnap-caep-risc-python-demo-denied,
 gets attr1=not-abc123. After the application's own policy is flipped to deny
 read, local mode must apply that through pep-policies-changed. iya-sts's stored
 XACML must equal tests/demo_orders_policy.xml. LIVE_KEEP=1 leaves the containers.
@@ -71,7 +71,7 @@ PROFILE = {
     "configure": ["python", "scripts/configure_iya_sts.py"],
     "config_file": "demo/gnap.json",
     "password_env": "GNAP_DEMO_USER_PASSWORD",
-    "test_user": "gnap-demo-user",
+    "test_user": "gnap-caep-risc-python-demo-user",
 }
 
 
@@ -570,7 +570,7 @@ from configure_iya_sts import (  # noqa: E402
 )
 
 PEP_LOCAL_CONFIG = "gnap.pep-local.json"
-DENIED_USER = "gnap-demo-denied"
+DENIED_USER = "gnap-caep-risc-python-demo-denied"
 DENIED_VALUE = "not-abc123"
 POLICY_FIXTURE = ROOT / "tests" / "demo_orders_policy.xml"
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.49.0-noble"
@@ -578,7 +578,7 @@ UI_BROWSER_IMAGE = PROFILE["repo"] + "-live:ui-browser"
 
 
 def add_denied_user(client, sts_origin, token, password):
-    """gnap-demo-denied, in the first user's groups, with attr1=not-abc123."""
+    """gnap-caep-risc-python-demo-denied, in the first user's groups, with attr1=not-abc123."""
     admin_ok(client, sts_origin, token, "/admin-api/users/create", {
         "username": DENIED_USER, "invent": False, "credential": "password",
         "password": password, "passwordConfirm": password, "attributes": user_attributes(DENIED_USER),

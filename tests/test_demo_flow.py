@@ -9,7 +9,7 @@ attr1 is not catalogued, so the PIP is asked. An undeclared subject property
 is refused before that policy, so the planted claims carry only acr. The
 subject id is preferred_username. uid is empty and claims have no username,
 so that name is not also a property. The PIP returns abc123 only when the
-body contains that id wrapped as >gnap-demo-user<.
+body contains that id wrapped as >gnap-caep-risc-python-demo-user<.
 
 The policy tab adds decisions, allowed, and refused onto status_view.
 /live-status and /pep-status publish status_view only, so they cannot show
@@ -36,8 +36,8 @@ from gnap_caep_risc.ssf.events import Event  # noqa: E402
 from gnap_caep_risc.subject import Person  # noqa: E402
 from gnap_caep_risc.x509gen import create_self_signed_key_pair  # noqa: E402
 
-_ALLOWED = "gnap-demo-user"
-_DENIED = "gnap-demo-denied"
+_ALLOWED = "gnap-caep-risc-python-demo-user"
+_DENIED = "gnap-caep-risc-python-demo-denied"
 _PEP_NAME = "pep-gnap-python"
 _AUD = "gnap-caep-demo"
 _VERIFY = Event.verification
@@ -504,17 +504,17 @@ def test_demo_flow_matches_the_policy(tmp_path):
             _require(status, body, 401, ["<h1>Sign in first</h1>"])
         status, home, _location = _exchange(port, "GET", "/", allowed)
         _require(status, home, 200, [
-            "<h1>Signed in as gnap-demo-user</h1>",
+            "<h1>Signed in as gnap-caep-risc-python-demo-user</h1>",
             'role="tablist"',
             'role="tab"',
             ">Identity<",
             "CAEP &amp; RISC events",
             ">Policy enforcement<",
-            "<th>Subject</th><td>urn:uuid:gnap-demo-user</td>",
+            "<th>Subject</th><td>urn:uuid:gnap-caep-risc-python-demo-user</td>",
             "<th>Issuer</th><td>https://localhost:8081</td>",
-            "<th>Email</th><td>gnap-demo-user@gnap-demo.test</td>",
+            "<th>Email</th><td>gnap-caep-risc-python-demo-user@gnap-demo.test</td>",
             "<th>Name</th><td>GNAP Demo</td>",
-            "<th>Username</th><td>gnap-demo-user</td>",
+            "<th>Username</th><td>gnap-caep-risc-python-demo-user</td>",
             "<th>acr</th><td>mfa</td>",
         ])
         status, events, _location = _exchange(port, "GET", "/?tab=events", allowed)
@@ -540,7 +540,7 @@ def test_demo_flow_matches_the_policy(tmp_path):
         _counts(policy, 3, 2, 1)
 
         status, home, _location = _exchange(port, "GET", "/", denied)
-        _require(status, home, 200, ["<h1>Signed in as gnap-demo-denied</h1>", ">Policy enforcement<"])
+        _require(status, home, 200, ["<h1>Signed in as gnap-caep-risc-python-demo-denied</h1>", ">Policy enforcement<"])
         status, policy, _location = _exchange(port, "GET", "/?tab=pep", denied)
         _counts(policy, 3, 2, 1)
         status, body, _location = _exchange(port, "GET", "/attribute-protected", denied)

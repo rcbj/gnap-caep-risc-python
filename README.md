@@ -73,11 +73,11 @@ Every credential the library, its demo and its embedded PEP hold, who makes each
 | **GNAP access token** | Key-bound token | iya-sts, at the end of a grant | In process memory only | The grant's access rights, sent with the key proof | It issued it | `ensure_fresh` rotates it through the management URI |
 | **Continuation access token** | Key-bound token | iya-sts, with the grant | Memory only | Continuing the grant, and revoking it | It issued it | Per grant |
 | **The token for Shared Signals calls** | The application's own client-only grant's access token (the demo's `application_grant()`), never a person's | iya-sts, without interaction, to an application marked `gnapSkipInteraction` | Memory only | Stream discovery, creation, update, polls and verification | The `ssf.read` / `ssf.manage` rights on that token | A new grant shortly before it expires |
-| **The test user's password** (demo only) | Password | iya-sts generates it, or you give `GNAP_DEMO_USER_PASSWORD` | `demo/generated/<user>.password`, created 0600, only when iya-sts generated it; only the path is printed | Signing in as `gnap-demo-user` | The directory | Set `GNAP_DEMO_USER_PASSWORD` and run the install script again |
+| **The test user's password** (demo only) | Password | iya-sts generates it, or you give `GNAP_DEMO_USER_PASSWORD` | `demo/generated/<user>.password`, created 0600, only when iya-sts generated it; only the path is printed | Signing in as `gnap-caep-risc-python-demo-user` | The directory | Set `GNAP_DEMO_USER_PASSWORD` and run the install script again |
 
 ### The embedded PEP's credentials
 
-The PEP is a principal of its own: the service account `pep-gnap-demo` (`--pep-name`), created with no password (`credential: none`) and put in the `remote-peps` group. The wiring is always part of this library. The engine is the [`iya-pep`](https://github.com/rcbj/iya-pep-python) package, not a copy in this tree. It is optional, the `pep` extra, pinned to one iya-pep-python commit in `requirements-pep.txt`: `pip install "gnap-caep-risc[pep]" -r requirements-pep.txt`. PyPI refuses a git URL in a package's metadata, so the extra names the package and that file names the commit. Without it the library works, and a `pep` section is refused at load with how to install it.
+The PEP is a principal of its own: the service account `pep-gnap-caep-risc-python-demo` (`--pep-name`), created with no password (`credential: none`) and put in the `remote-peps` group. The wiring is always part of this library. The engine is the [`iya-pep`](https://github.com/rcbj/iya-pep-python) package, not a copy in this tree. It is optional, the `pep` extra, pinned to one iya-pep-python commit in `requirements-pep.txt`: `pip install "gnap-caep-risc[pep]" -r requirements-pep.txt`. PyPI refuses a git URL in a package's metadata, so the extra names the package and that file names the commit. Without it the library works, and a `pep` section is refused at load with how to install it.
 
 | Credential | Type | Made or issued by | Where it lives | Used for | How iya-sts knows it | Rotation |
 |---|---|---|---|---|---|---|
@@ -160,9 +160,9 @@ The second build bakes in the trust chain the install script saved.
 ADMIN_API_CLIENT_SECRET=… python scripts/configure_iya_sts.py --config demo/gnap.json --pep central   # or --pep (local)
 ```
 
-`--pep` (local when the mode is left out; `--pep-name` defaults to `pep-gnap-demo`) creates the PEP service account, a P-256 key at `demo/generated/pep-key.pem` (mode 0600), the catalogue row `subject.acr`, and the application's own policy. `GET /attribute-protected` is 200 when `attr1` is `abc123`. `GET /orders/42` is 200 when `acr` is present. `POST /orders/42` is 403. The signed-in page shows the username, not `sub` alone. See [docs/remote-pep.md](docs/remote-pep.md).
+`--pep` (local when the mode is left out; `--pep-name` defaults to `pep-gnap-caep-risc-python-demo`) creates the PEP service account, a P-256 key at `demo/generated/pep-key.pem` (mode 0600), the catalogue row `subject.acr`, and the application's own policy. `GET /attribute-protected` is 200 when `attr1` is `abc123`. `GET /orders/42` is 200 when `acr` is present. `POST /orders/42` is 403. The signed-in page shows the username, not `sub` alone. See [docs/remote-pep.md](docs/remote-pep.md).
 
-The install script creates the test user `gnap-demo-user`. Its password is `$GNAP_DEMO_USER_PASSWORD`, or iya-sts generates one; the script writes a generated password to `demo/generated/gnap-demo-user.password` (mode 0600) and prints only that path, never the password.
+The install script creates the test user `gnap-caep-risc-python-demo-user`. Its password is `$GNAP_DEMO_USER_PASSWORD`, or iya-sts generates one; the script writes a generated password to `demo/generated/gnap-caep-risc-python-demo-user.password` (mode 0600) and prints only that path, never the password.
 
 `--dry-run` prints each call's method, path, and reason, and sends nothing. It does not read the client key, and it does not print request bodies. When the `gnap-demo` container is running, its `PORT` wins over the shell `PORT`.
 
