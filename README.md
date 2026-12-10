@@ -10,7 +10,7 @@ The private key stays in this process. The same `gnap.json` shape as the Node li
 docker build --target test .
 ```
 
-The `test` stage runs `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest` in `python:3.11-slim`. GitHub Actions on a push uses that command. Do not run pytest on the host. The demo image does not run the suite.
+The `test` stage runs `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest` in `python:3.15-slim`. GitHub Actions on a push uses that command. Do not run pytest on the host. The demo image does not run the suite.
 
 Those tests use an in-process stub. They do not start iya-sts. `tests/test_concurrency.py` is the concurrency suite: barrier-started threads over many rounds for one finish presented by many threads, several people signing in at once, the session index, Shared Signals ordering, and the demo with several browsers.
 
