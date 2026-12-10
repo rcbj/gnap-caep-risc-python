@@ -223,7 +223,7 @@ def status_view(pep) -> dict:
 # ``pep`` extra, as Rust's ``pep`` feature is optional.
 INSTALL_HINT = (
     'install the optional iya-pep package: pip install "gnap-caep-risc[pep]" '
-    '-r requirements-pep.txt (the exact iya-pep-python commit this library is tested with)'
+    '-r requirements-pep.txt (the iya-pep release this library is tested with)'
 )
 
 

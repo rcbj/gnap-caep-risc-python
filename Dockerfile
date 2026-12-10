@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # `docker build --target test` runs the suite in this image.
 # The demo image below does not run it.
-# iya-pep is the optional pep extra, installed from the one commit
-# requirements-pep.txt pins (never a branch). git is how pip fetches it. A
-# fetch that fails is left failed; do not retry. The PEP tests need the
-# package, and a suite that skips them is not a pass.
+# iya-pep is the optional pep extra, installed from PyPI at the one version
+# requirements-pep.txt pins (never a git commit or a branch). A fetch that
+# fails is left failed; do not retry. The PEP tests need the package, and a
+# suite that skips them is not a pass.
 FROM python:3.15-slim AS test
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
@@ -16,7 +16,7 @@ COPY demo demo
 RUN pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest
 
 FROM python:3.15-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE VERSION requirements-pep.txt ./
 COPY src src
