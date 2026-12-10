@@ -16,7 +16,7 @@ done = gnap.finish_redirect(query, [started.pending.id])
 docker build --target test .
 ```
 
-The `test` stage, in `python:3.11-slim`, installs `git`, then `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest`. `iya-pep` is the optional `pep` extra, named without a URL in `pyproject.toml` (PyPI refuses a git URL) and pinned to one commit in `requirements-pep.txt`, never a branch; bump the pin there. `iya-pep` 0.1.0 has been on PyPI since 2026-12-02; moving `requirements-pep.txt` from the commit to that version is owed. The `build` stage installs the same pin so the demo image can import `iya_pep`. A fetch that fails is left failed; do not retry. GitHub Actions on a push uses `docker build --target test .`. Do not run pytest on the host. The demo image does not run the suite.
+The `test` stage, in `python:3.15-slim`, installs `git`, then `pip install --no-cache-dir -r requirements-pep.txt ".[dev,pep]" && pytest`. `iya-pep` is the optional `pep` extra, named without a URL in `pyproject.toml` (PyPI refuses a git URL) and pinned to one commit in `requirements-pep.txt`, never a branch; bump the pin there. `iya-pep` 0.1.0 has been on PyPI since 2026-12-02; moving `requirements-pep.txt` from the commit to that version is owed. The `build` stage installs the same pin so the demo image can import `iya_pep`. A fetch that fails is left failed; do not retry. GitHub Actions on a push uses `docker build --target test .`. Do not run pytest on the host. The demo image does not run the suite.
 
 Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/test_authzen.py` and the PEP cases in `tests/test_pep.py` need the cloned package. They do not skip when it is missing.
 
