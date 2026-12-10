@@ -24,7 +24,7 @@ The engine is not vendored. The package is optional, the `pep` extra, as Rust's 
 pip install "gnap-caep-risc[pep]" -r requirements-pep.txt
 ```
 
-`requirements-pep.txt` pins `iya-pep` to one iya-pep-python commit (`git+https://github.com/rcbj/iya-pep-python.git@<sha>`), never a branch. The extra names the package without the URL because PyPI refuses a package whose metadata names one, and `iya-pep` is not on PyPI. The Docker `test` and `build` stages install the extra from that pin; a fetch that fails is left failed; do not retry. The library imports `iya_pep` only when a `pep` section is present, so a configuration without one does not need the package. With a section, a missing package is refused at load: `pep is configured, and the iya-pep package is not installed: install the optional iya-pep package: pip install "gnap-caep-risc[pep]" -r requirements-pep.txt ...`.
+`iya-pep` is on PyPI. The extra names the lowest release that works (`iya-pep>=0.1.0`), and `requirements-pep.txt` pins the release this library is tested with (`iya-pep==0.1.0`), by version, never a git commit or a branch. The Docker `test` and `build` stages install the extra from that pin; a fetch that fails is left failed; do not retry. The library imports `iya_pep` only when a `pep` section is present, so a configuration without one does not need the package. With a section, a missing package is refused at load: `pep is configured, and the iya-pep package is not installed: install the optional iya-pep package: pip install "gnap-caep-risc[pep]" -r requirements-pep.txt ...`.
 
 ## Before you start: set up iya-sts
 
