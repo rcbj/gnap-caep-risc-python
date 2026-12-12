@@ -20,20 +20,40 @@ A pull request merged into `main` publishes the package to PyPI after the test w
 
 ## Signature algorithms
 
-`src/gnap_caep_risc/sigalgs.py` verifies every signature iya-sts can put on what this library receives. The verifier picks the algorithm from its own list and the key, never from the token alone: the key's `kty` must fit, an `EC` key's `crv` must be the algorithm's curve, and an `AKP` key's `alg` must name the algorithm.
+`src/gnap_caep_risc/sigalgs.py` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens of the Shared Signals stream (`SignalsReceiver`) and the `id_token` assertion in a GNAP subject. Both go through `verify_compact_jws` (`src/gnap_caep_risc/ssf/jws.py`), which accepts exactly the algorithms in `SUPPORTED_JWS_ALGS`:
 
-Security Event Tokens and the ID token assertion are verified with these. HMAC and `none` are refused.
+| Algorithm | Kind | Verified on | Notes |
+|---|---|---|---|
+| `RS256` | RSA PKCS#1 v1.5, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more |
+| `RS384` | RSA PKCS#1 v1.5, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more |
+| `RS512` | RSA PKCS#1 v1.5, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more |
+| `PS256` | RSA-PSS, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
+| `PS384` | RSA-PSS, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
+| `PS512` | RSA-PSS, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
+| `ES256` | ECDSA P-256, SHA-256 | SETs, ID token assertion | `EC` key, `crv` `P-256`; signature `r \|\| s` |
+| `ES384` | ECDSA P-384, SHA-384 | SETs, ID token assertion | `EC` key, `crv` `P-384`; signature `r \|\| s` |
+| `ES512` | ECDSA P-521, SHA-512 | SETs, ID token assertion | `EC` key, `crv` `P-521`; signature `r \|\| s` |
+| `ES256K` | ECDSA secp256k1, SHA-256 (RFC 8812) | SETs, ID token assertion | `EC` key, `crv` `secp256k1`; signature `r \|\| s` |
+| `EdDSA` | EdDSA (RFC 8037), Ed25519 and Ed448 | SETs, ID token assertion | `OKP` key; the key's `crv` decides, `Ed25519` or `Ed448` |
+| `Ed25519` | EdDSA Ed25519 (RFC 9864) | SETs, ID token assertion | `OKP` key with `crv` `Ed25519` only |
+| `ML-DSA-44` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key (RFC 9964) whose `alg` is `ML-DSA-44`; registered in RFC 9964 |
+| `ML-DSA-65` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-65`; registered in RFC 9964 |
+| `ML-DSA-87` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-87`; registered in RFC 9964 |
+| `SLH-DSA-SHA2-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHA2-128s`; JOSE post-quantum draft name |
+| `SLH-DSA-SHAKE-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHAKE-128s`; JOSE post-quantum draft name |
+| `ML-DSA-44-ES256` | Composite ML-DSA-44 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; draft-ietf-jose-pq-composite-sigs -03 and -07 name |
+| `ML-DSA-65-ES256` | Composite ML-DSA-65 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
+| `ML-DSA-65-ES384` | Composite ML-DSA-65 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -07 name |
+| `ML-DSA-87-ES384` | Composite ML-DSA-87 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
+| `ML-DSA-44-Ed25519` | Composite ML-DSA-44 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
+| `ML-DSA-65-Ed25519` | Composite ML-DSA-65 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) |
+| `ML-DSA-87-Ed448` | Composite ML-DSA-87 + Ed448 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) |
 
-| Family | `alg` | Key |
-|---|---|---|
-| RSA | `RS256` `RS384` `RS512` `PS256` `PS384` `PS512` (PSS salt = hash length) | `RSA`, 2048 bits or more |
-| ECDSA | `ES256` `ES384` `ES512` `ES256K`; signature `r \|\| s`, never DER | `EC` on `P-256`, `P-384`, `P-521`, `secp256k1` |
-| EdDSA | `EdDSA` (RFC 8037): the key's `crv` decides, Ed25519 or Ed448 (empty context); `Ed25519` (RFC 9864) on an Ed25519 key only | `OKP` |
-| ML-DSA (FIPS 204, RFC 9964) | `ML-DSA-44` `ML-DSA-65` `ML-DSA-87`, pure, empty context | `AKP` |
-| SLH-DSA (FIPS 205) | `SLH-DSA-SHA2-128s` `SLH-DSA-SHAKE-128s`, pure, empty context | `AKP` |
-| Composite ML-DSA (draft-ietf-jose-pq-composite-sigs-07 and -03) | `ML-DSA-44-ES256` `ML-DSA-65-ES256` `ML-DSA-65-ES384` `ML-DSA-87-ES384` `ML-DSA-44-Ed25519` `ML-DSA-65-Ed25519` `ML-DSA-87-Ed448`; both halves must verify; the -07 (`0x04` point, DER) and -03 (`x \|\| y`, `r \|\| s`) ECDSA encodings are both read | `AKP` |
-
-ML-DSA, ECDSA, EdDSA and RSA are the `cryptography` package's (47 or later has ML-DSA with a context string). SLH-DSA is [`pqcrypto`](https://pypi.org/project/pqcrypto/) (Apache-2.0), because `cryptography` has no SLH-DSA. `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's signer) through the library's public verification path and fails if a listed algorithm has no passing vector.
+- **Composites** (draft-ietf-jose-pq-composite-sigs): both halves must verify, over `M' = Prefix || Label || 0x00 || PH(M)`. The ECDSA composites read both drafts' encodings: -07's `0x04 || x || y` key and DER signature, and -03's `x || y` key and `r || s` signature. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are -03 names. Only `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` are registered JOSE names (RFC 9964); the SLH-DSA and composite names are draft names.
+- **Keys:** chosen by the header's `kid`; with no `kid`, every published key that fits is tried. A key must fit the algorithm: its `kty`, an `EC` key's `crv`, an `OKP` key's `crv`, an `AKP` key's `alg`, and a key's own `alg` and `use`, when present, must agree. RSA keys under 2048 bits, or with an even exponent or one below 3, are refused. The SET receiver fetches the JWKS once more when no key fits or none verifies.
+- **Refused:** `none`, `HS256`/`HS384`/`HS512` and every other name not in the table, and a header with `crit`.
+- **Runtime:** RSA, ECDSA, EdDSA and ML-DSA are the [`cryptography`](https://pypi.org/project/cryptography/) package's (47 or later, Apache-2.0 or BSD-3-Clause; 47 has ML-DSA with a context string, which the composites need). SLH-DSA is [`pqcrypto`](https://pypi.org/project/pqcrypto/) 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. Python 3.11 or later; the test image is `python:3.15-slim`.
+- **Interop:** `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's own signer) through `verify_compact_jws`: every valid one verifies, every invalid one is refused, and `test_every_listed_algorithm_has_a_passing_case` fails if an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
 
 ## Thread safety
 

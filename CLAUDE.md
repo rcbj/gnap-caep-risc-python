@@ -24,7 +24,7 @@ Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/tes
 
 ## Signatures
 
-`src/gnap_caep_risc/sigalgs.py` verifies every asymmetric JWS algorithm iya-sts signs on Security Event Tokens and the ID token assertion: RS/PS/ES 256/384/512, ES256K, EdDSA on Ed25519 and Ed448 (the key's crv decides), Ed25519, ML-DSA-44/65/87, SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s, and the seven composite ML-DSA algorithms (-07 and -03 ECDSA encodings). The dependencies are `cryptography` (47 or later: ML-DSA) and `pqcrypto` (SLH-DSA). `tests/test_signature_algorithms.py` runs the iya-sts interop vectors in `tests/fixtures/sig-interop`; regenerate them with `sig-interop-vectors/generate.mjs`.
+The README's [Signature algorithms](README.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `verify_compact_jws` and `src/gnap_caep_risc/sigalgs.py`), with its runtime (`cryptography` 47 or later, `pqcrypto`). Change it with the code. `tests/test_signature_algorithms.py` holds it: it runs the iya-sts interop vectors in `tests/fixtures/sig-interop` (regenerate them with `sig-interop-vectors/generate.mjs`) and fails when an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
 
 ## Layout
 
