@@ -22,6 +22,10 @@ Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/tes
 
 `python3 scripts/live_iya_sts.py` runs the install script in a scratch copy of this checkout (it writes the `tlsCa` chain), then builds the demo image (which carries the chain), starts it with `TLS_CA_REFRESH=0` and no CA mount, signs in to iya-sts, and checks a credential-change event and a session-revoked event on `GET /live-status`. `--pep` adds the central-then-local demo checks, `/attribute-protected`, and the policy-change-via-event check. `--ui` runs `scripts/live_ui_browser.py` in the Dockerfile `ui-browser` stage. The nightly workflow runs the unit suite and that script once every 24 hours, without `--pep`. Its default ports are 18542 (iya-sts) and 18642 (demo); it refuses 3000, 8081 and 18481-18495. Push CI stays the unit suite. Do not run the live script against a live iya-sts from the unit job.
 
+## Signatures
+
+`src/gnap_caep_risc/sigalgs.py` verifies every asymmetric JWS algorithm iya-sts signs on Security Event Tokens and the ID token assertion: RS/PS/ES 256/384/512, ES256K, EdDSA on Ed25519 and Ed448 (the key's crv decides), Ed25519, ML-DSA-44/65/87, SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s, and the seven composite ML-DSA algorithms (-07 and -03 ECDSA encodings). The dependencies are `cryptography` (47 or later: ML-DSA) and `pqcrypto` (SLH-DSA). `tests/test_signature_algorithms.py` runs the iya-sts interop vectors in `tests/fixtures/sig-interop`; regenerate them with `sig-interop-vectors/generate.mjs`.
+
 ## Layout
 
 - `src/gnap_caep_risc/` the client, key proofs (mtls, httpsig, jwsd), `pep.py` (the embedded PEP, which imports `iya_pep` and does not vendor it), and `ssf/` (one poll stream)
