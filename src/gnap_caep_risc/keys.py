@@ -171,30 +171,6 @@ def sign_raw(key: ClientKey, data: bytes) -> bytes:
     return private_key.sign(data, padding.PKCS1v15(), digest)
 
 
-def verify_raw(public_key, alg: str, data: bytes, signature: bytes) -> bool:
-    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-    try:
-        if alg in ("EdDSA", "Ed25519"):
-            public_key.verify(signature, data)
-            return True
-        digest = HASHES.get(alg)
-        if digest is None:
-            return False
-        if alg.startswith("ES"):
-            size = len(signature) // 2
-            r = int.from_bytes(signature[:size], "big")
-            s = int.from_bytes(signature[size:], "big")
-            public_key.verify(encode_dss_signature(r, s), data, ec.ECDSA(digest))
-            return True
-        if alg.startswith("PS"):
-            public_key.verify(signature, data, padding.PSS(mgf=padding.MGF1(digest), salt_length=digest.digest_size))
-            return True
-        public_key.verify(signature, data, padding.PKCS1v15(), digest)
-        return True
-    except Exception:
-        return False
-
-
 def spki(public_key) -> bytes:
     return public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
 
