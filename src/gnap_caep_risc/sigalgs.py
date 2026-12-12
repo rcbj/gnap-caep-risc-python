@@ -1,15 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 # SPDX-License-Identifier: MIT
 
-"""Every signature algorithm an iya-sts token or XML signature can carry, verified.
+"""Every JWS signature algorithm an iya-sts token can carry, verified.
 
 JWS: RS/PS/ES 256/384/512 (RFC 7518), ES256K (RFC 8812), EdDSA on Ed25519 and Ed448
 (RFC 8037; the key's crv decides), Ed25519 (RFC 9864), ML-DSA-44/65/87 (FIPS 204, RFC 9964),
 SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s (FIPS 205), and the composite ML-DSA algorithms of
 draft-ietf-jose-pq-composite-sigs-07 and -03 (both ECDSA encodings).
-
-XML Signature: rsa-sha256/384/512 and ecdsa-sha256/384 (RFC 9231), ml-dsa-44/65/87 and
-slh-dsa-sha2-128s (draft-eastlake-rfc9231bis-xmlsec-uris-11), pure with an empty context.
 
 ML-DSA, ECDSA, EdDSA and RSA are cryptography's; SLH-DSA is pqcrypto's, because
 cryptography has no SLH-DSA. Nothing here raises on a bad signature: a miss is False.
@@ -21,8 +18,7 @@ import base64
 import hashlib
 import re
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 from pqcrypto.sign import slh_dsa_sha2_128s, slh_dsa_shake_128s
@@ -253,138 +249,3 @@ def composite_message(alg: str, data: bytes) -> bytes:
     _ml, _trad, _hash, prehash, label = _COMPOSITE[alg]
     digest = hashlib.shake_256(data).digest(64) if prehash == "shake256" else hashlib.new(prehash, data).digest()
     return _COMPOSITE_PREFIX + label + b"\x00" + digest
-
-
-# XML Signature methods: URI -> kind, hash (None for the pure post-quantum methods).
-RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
-RSA_SHA384 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384"
-RSA_SHA512 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512"
-ECDSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"
-ECDSA_SHA384 = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384"
-ML_DSA_44 = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44"
-ML_DSA_65 = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65"
-ML_DSA_87 = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87"
-SLH_DSA_SHA2_128S = "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s"
-
-XML_SIGNATURE_METHODS = {
-    RSA_SHA256: ("rsa", "sha256"),
-    RSA_SHA384: ("rsa", "sha384"),
-    RSA_SHA512: ("rsa", "sha512"),
-    ECDSA_SHA256: ("ecdsa", "sha256"),
-    ECDSA_SHA384: ("ecdsa", "sha384"),
-    ML_DSA_44: ("ML-DSA-44", None),
-    ML_DSA_65: ("ML-DSA-65", None),
-    ML_DSA_87: ("ML-DSA-87", None),
-    SLH_DSA_SHA2_128S: ("SLH-DSA-SHA2-128s", None),
-}
-# SPKI AlgorithmIdentifier OIDs (RFC 9881, RFC 9909) of the post-quantum certificate keys.
-_PQ_OIDS = {
-    "ML-DSA-44": "2.16.840.1.101.3.4.3.17",
-    "ML-DSA-65": "2.16.840.1.101.3.4.3.18",
-    "ML-DSA-87": "2.16.840.1.101.3.4.3.19",
-    "SLH-DSA-SHA2-128s": "2.16.840.1.101.3.4.3.20",
-}
-_XML_EC_CURVES = {ec.SECP256R1: 32, ec.SECP384R1: 48, ec.SECP521R1: 66}
-
-
-def _der(buf: bytes, at: int) -> tuple[int, int, int]:
-    """One DER element at `at`: tag, content start, content end."""
-    tag, first = buf[at], buf[at + 1]
-    at += 2
-    if first & 0x80:
-        count = first & 0x7F
-        if count == 0 or count > 4:
-            raise ValueError("unsupported DER length")
-        length = int.from_bytes(buf[at:at + count], "big")
-        at += count
-    else:
-        length = first
-    if at + length > len(buf):
-        raise ValueError("truncated DER")
-    return tag, at, at + length
-
-
-def _oid_text(raw: bytes) -> str:
-    parts, value = [], 0
-    for octet in raw:
-        value = (value << 7) | (octet & 0x7F)
-        if not octet & 0x80:
-            parts.append(value)
-            value = 0
-    first = min(parts[0] // 40, 2)
-    return ".".join(str(n) for n in [first, parts[0] - 40 * first, *parts[1:]])
-
-
-def certificate_spki(cert: x509.Certificate) -> tuple[str, bytes, bool]:
-    """The certificate's subjectPublicKeyInfo: algorithm OID, raw key octets, parameters absent.
-
-    Read from the DER, so a key type this cryptography release cannot load (SLH-DSA) is still read.
-    """
-    der = cert.public_bytes(serialization.Encoding.DER)
-    _tag, cert_body, _end = _der(der, 0)
-    _tag, tbs_body, tbs_end = _der(der, cert_body)
-    fields, at = [], tbs_body
-    while at < tbs_end:
-        tag, body, end = _der(der, at)
-        fields.append((tag, body, end))
-        at = end
-    if fields and fields[0][0] == 0xA0:
-        fields = fields[1:]
-    # serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo
-    _tag, spki_body, _spki_end = fields[5]
-    _tag, alg_body, alg_end = _der(der, spki_body)
-    tag, oid_body, oid_end = _der(der, alg_body)
-    if tag != 0x06:
-        raise ValueError("the certificate's key algorithm is not an OID")
-    tag, bits_body, bits_end = _der(der, alg_end)
-    if tag != 0x03 or der[bits_body] != 0:
-        raise ValueError("the certificate's key is not a whole-octet BIT STRING")
-    return _oid_text(der[oid_body:oid_end]), der[bits_body + 1:bits_end], oid_end == alg_end
-
-
-def xml_signature_name(method: str) -> str:
-    """The short name of a supported SignatureMethod URI (rsa-sha256, ml-dsa-65, ...)."""
-    return method.rsplit("#", 1)[-1]
-
-
-def verify_xml_signature(cert: x509.Certificate, method: str, data: bytes, signature: bytes) -> bool:
-    """Verify an XML SignatureValue over the canonical SignedInfo octets with the certificate's key.
-
-    RSA PKCS#1 v1.5 (2048 bits or more); ECDSA on P-256 or stronger, raw r || s (DER accepted);
-    ML-DSA and SLH-DSA pure with an empty context. False for any other method or a key that does
-    not fit the method.
-    """
-    spec = XML_SIGNATURE_METHODS.get(method)
-    if spec is None:
-        return False
-    kind, hash_name = spec
-    try:
-        if kind == "rsa":
-            key = cert.public_key()
-            if not isinstance(key, rsa.RSAPublicKey) or key.key_size < MIN_RSA_BITS:
-                return False
-            return _call(key.verify, signature, data, padding.PKCS1v15(), _SHA[hash_name]())
-        if kind == "ecdsa":
-            key = cert.public_key()
-            if not isinstance(key, ec.EllipticCurvePublicKey):
-                return False
-            size = _XML_EC_CURVES.get(type(key.curve))
-            if size is None:
-                return False
-            if len(signature) == 2 * size and _ecdsa_raw(key, hash_name, size, data, signature):
-                return True
-            return _ecdsa_der(key, hash_name, data, signature)
-        oid, raw, no_parameters = certificate_spki(cert)
-        if oid != _PQ_OIDS[kind] or not no_parameters:
-            return False
-        if kind in _MLDSA:
-            cls, key_size, sig_size = _MLDSA[kind]
-            if len(raw) != key_size or len(signature) != sig_size:
-                return False
-            return _call(cls.from_public_bytes(raw).verify, signature, data)
-        module, key_size, sig_size = _SLHDSA[kind]
-        if len(raw) != key_size or len(signature) != sig_size:
-            return False
-        return _call(module.verify, raw, data, signature)
-    except Exception:
-        return False
