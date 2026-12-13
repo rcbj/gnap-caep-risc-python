@@ -20,6 +20,8 @@ A pull request merged into `main` publishes the package to PyPI after the test w
 
 ## Signature algorithms
 
+### Verified
+
 `src/gnap_caep_risc/sigalgs.py` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens of the Shared Signals stream (`SignalsReceiver`) and the `id_token` assertion in a GNAP subject. Both go through `verify_compact_jws` (`src/gnap_caep_risc/ssf/jws.py`), which accepts exactly the algorithms in `SUPPORTED_JWS_ALGS`:
 
 | Algorithm | Kind | Verified on | Notes |
@@ -54,6 +56,25 @@ A pull request merged into `main` publishes the package to PyPI after the test w
 - **Refused:** `none`, `HS256`/`HS384`/`HS512` and every other name not in the table, and a header with `crit`.
 - **Runtime:** RSA, ECDSA, EdDSA and ML-DSA are the [`cryptography`](https://pypi.org/project/cryptography/) package's (47 or later, Apache-2.0 or BSD-3-Clause; 47 has ML-DSA with a context string, which the composites need). SLH-DSA is [`pqcrypto`](https://pypi.org/project/pqcrypto/) 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. Python 3.11 or later; the test image is `python:3.15-slim`.
 - **Interop:** `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's own signer) through `verify_compact_jws`: every valid one verifies, every invalid one is refused, and `test_every_listed_algorithm_has_a_passing_case` fails if an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
+
+### Signed by the library
+
+The library signs with one key, the client instance key (`privateKey`, with `certificate` for `mtls`), loaded by `load_client_key` in `src/gnap_caep_risc/keys.py`. The algorithm is not configurable: it follows from the key type (`alg_of`), and `sign_raw` makes every signature.
+
+| What is signed | Algorithms offered | Default | Key types / sizes | How it is chosen (config option) |
+|---|---|---|---|---|
+| GNAP key proof `httpsig`: HTTP Message Signatures (RFC 9421) on every grant, continue, rotate, revoke and resource call (`httpsig.sign_request`) | `ES256`, `ES384`, `ES512` (ECDSA, raw `r \|\| s`), `RS256` (RSA PKCS#1 v1.5, SHA-256), `EdDSA` (Ed25519). No `alg` signature parameter is sent: the algorithm is the one in the key registered by value (`key.jwk.alg`) | `ES256` with the generated P-256 key | EC P-256 → `ES256`, P-384 → `ES384`, P-521 → `ES512`; RSA → `RS256`; Ed25519 → `EdDSA`. Ed448, DSA and other key types are refused at load. Use only P-256, P-384 or P-521: a secp256k1 key is not refused but is mislabelled `P-256`/`ES256` (a defect). No minimum RSA size is enforced on this key | `keyProof` `httpsig` (the default when no `certificate` is given). Label `sig1`; covered components `"@method"`, `"@target-uri"`, then `"content-digest"` when the request has a body (RFC 9530 `sha-256`), then `"authorization"` when a token is sent; parameters `created`, `nonce` (16 random bytes), `keyid` (the key's RFC 7638 thumbprint) and `tag="gnap"` |
+| GNAP key proof `jwsd`: detached JWS (RFC 9635 §7.3.3) in the `Detached-JWS` header (`jwsd.detached_jws`) | Same as `httpsig`: `ES256`, `ES384`, `ES512`, `RS256`, `EdDSA` | As for `httpsig` | As for `httpsig` | `keyProof` `jwsd`. Protected header `typ` `gnap-binding-jwsd`, `alg`, `kid`, `htm`, `uri`, `created`, and `ath` (base64url SHA-256 of the access token) when a token is sent; the payload is base64url(SHA-256(body)), empty when there is no body |
+| GNAP key proof `mtls`: the TLS client certificate (RFC 9635 §7.3.2) | Whatever the TLS stack (Python's `ssl`, OpenSSL) negotiates for the key in the handshake; the library signs nothing itself | — | The certificate's key (EC P-256 from `gnap-caep-risc generate-key`, or a certificate the realm issued) | `keyProof` `mtls`, or a `certificate` with no `keyProof`. The key is identified by `x5t#S256` (SHA-256 of the certificate DER) |
+| Self-signed client certificate made by `gnap-caep-risc generate-key` (`x509gen.create_self_signed_key_pair`) | ECDSA with SHA-256 (`ecdsa-with-SHA256`) | — | A new EC P-256 key; key usage `digitalSignature` only | CLI only |
+
+The detached JWS form `jws` (attached) is not offered: `keyProof` must be `mtls`, `httpsig` or `jwsd`. The library makes no DPoP proofs, client assertions or request objects. The optional embedded PEP (`pep` section, the `iya-pep` package) signs its own assertion and DPoP proofs with `pep.assertionKey`; that signing is `iya-pep`'s, not this library's, and the library only checks that the PEP key is not the client instance key.
+
+## Encryption algorithms
+
+This library performs no encryption or decryption. GNAP responses, ID token assertions and Security Event Tokens are signed JWTs only; a JWE is not accepted. TLS (including the `mtls` handshake) is the platform's: Python's `ssl` module over OpenSSL.
+
+**Other cryptography:** RFC 7638 JWK thumbprints (SHA-256) as the key's `kid` and `keyid`; `x5t#S256` certificate thumbprints; the RFC 9635 §4.2.3 interaction hash (SHA-256 over the client nonce, server nonce, `interact_ref` and grant endpoint, compared in constant time); RFC 9530 `Content-Digest` `sha-256`; the `jwsd` `ath` (SHA-256 of the access token); client nonces from `os.urandom` (24 bytes for the interaction, 16 for `httpsig`).
 
 ## Thread safety
 
