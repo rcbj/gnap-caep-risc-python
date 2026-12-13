@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .discovery import href_of, is_loopback
 from .errors import GnapError
-from .keys import PROOFS, load_client_key
+from .keys import PROOFS, SIGNING_ALGS, load_client_key
 
 SSF_RIGHTS = ("ssf.read", "ssf.manage")
 
@@ -49,6 +49,8 @@ def _secret(raw: str, base: Path, what: str) -> str:
 
 
 def _key_value(raw: str, base: Path, what: str) -> str:
+    if raw.lstrip().startswith("{"):  # an inline private JWK
+        return raw
     if raw.startswith("env:") or raw.startswith("file:") or "-----BEGIN" in raw:
         return _secret(raw, base, what)
     return _read_path(raw, base, what)
@@ -115,9 +117,15 @@ def resolve_config(raw, base_dir) -> ResolvedConfig:
     if not doc.get("privateKey"):
         raise GnapError("config", "privateKey is required")
     base = Path(base_dir)
-    private_key = _key_value(doc["privateKey"], base, "the private key")
+    if isinstance(doc["privateKey"], dict):  # a private JWK given as an object
+        private_key = json.dumps(doc["privateKey"])
+    else:
+        private_key = _key_value(str(doc["privateKey"]), base, "the private key")
     certificate = _key_value(doc["certificate"], base, "the certificate") if doc.get("certificate") else None
-    key = load_client_key(private_key, certificate, proof_raw or None)
+    key_alg = doc.get("keyAlg")
+    if key_alg is not None and (not isinstance(key_alg, str) or key_alg not in SIGNING_ALGS):
+        raise GnapError("config", f"keyAlg must be one of {', '.join(SIGNING_ALGS)}, not {key_alg}")
+    key = load_client_key(private_key, certificate, proof_raw or None, key_alg or None)
     if key.proof == "mtls" and urlsplit(grant_endpoint).scheme != "https":
         raise GnapError("config", "mutual TLS needs an https grant endpoint")
     finish_method = doc.get("finishMethod") or "redirect"

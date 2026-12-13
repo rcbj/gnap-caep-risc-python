@@ -24,9 +24,9 @@ Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/tes
 
 ## Signatures
 
-The README's [Signature algorithms](README.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `verify_compact_jws` and `src/gnap_caep_risc/sigalgs.py`), with its runtime (`cryptography` 47 or later, `pqcrypto`). Change it with the code. `tests/test_signature_algorithms.py` holds it: it runs the iya-sts interop vectors in `tests/fixtures/sig-interop` (regenerate them with `sig-interop-vectors/generate.mjs`) and fails when an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
+The README's [Signature algorithms](README.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `verify_compact_jws` and `src/gnap_caep_risc/sigalgs.py`), with its runtime (`cryptography` 50 or later, `pqcrypto`). Change it with the code. `tests/test_signature_algorithms.py` holds it: it runs the iya-sts interop vectors in `tests/fixtures/sig-interop` (regenerate them with `sig-interop-vectors/generate.mjs`) and fails when an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
 
-The same section's "Signed by the library" table (the client instance key's `httpsig`, `jwsd` and `mtls` proofs: `keys.py` `alg_of`/`sign_raw`, `httpsig.py`, `jwsd.py`, `x509gen.py`) and the README's [Encryption algorithms](README.md#encryption-algorithms) section (none: the library encrypts and decrypts nothing) are read from the code. Change them with it.
+The same section's "Signed by the library" table (the client instance key's `httpsig`, `jwsd` and `mtls` proofs: `signer.py` (every algorithm, key loading), `keys.py` `load_client_key`/`sign_raw`, `httpsig.py`, `jwsd.py`, `x509gen.py`; `tests/test_outbound_signing.py` signs with every offered algorithm and, with `OUTBOUND_ARTIFACTS=<dir>`, writes the requests for iya-sts's harness; post-quantum GNAP key proofs are pending rcbj/iya-sts#2709) and the README's [Encryption algorithms](README.md#encryption-algorithms) section (none: the library encrypts and decrypts nothing) are read from the code. Change them with it.
 
 ## Layout
 
