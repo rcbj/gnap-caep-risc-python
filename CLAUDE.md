@@ -22,6 +22,12 @@ Tests use an in-process stub on 127.0.0.1. They do not start iya-sts. `tests/tes
 
 `python3 scripts/live_iya_sts.py` runs the install script in a scratch copy of this checkout (it writes the `tlsCa` chain), then builds the demo image (which carries the chain), starts it with `TLS_CA_REFRESH=0` and no CA mount, signs in to iya-sts, and checks a credential-change event and a session-revoked event on `GET /live-status`. `--pep` adds the central-then-local demo checks, `/attribute-protected`, and the policy-change-via-event check. `--ui` runs `scripts/live_ui_browser.py` in the Dockerfile `ui-browser` stage. The nightly workflow runs the unit suite and that script once every 24 hours, without `--pep`. Its default ports are 18542 (iya-sts) and 18642 (demo); it refuses 3000, 8081 and 18481-18495. Push CI stays the unit suite. Do not run the live script against a live iya-sts from the unit job.
 
+## Signatures
+
+The README's [Signature algorithms](docs/algorithms.md#signature-algorithms) section is the one list of what the library verifies (Security Event Tokens and the GNAP `id_token` assertion, through `verify_compact_jws` and `src/gnap_caep_risc/sigalgs.py`), with its runtime (`cryptography` 50 or later, `pqcrypto`). Change it with the code. `tests/test_signature_algorithms.py` holds it: it runs the iya-sts interop vectors in `tests/fixtures/sig-interop` (regenerate them with `sig-interop-vectors/generate.mjs`) and fails when an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
+
+The same section's "Signed by the library" table (the client instance key's `httpsig`, `jwsd` and `mtls` proofs: `signer.py` (every algorithm, key loading), `keys.py` `load_client_key`/`sign_raw`, `httpsig.py`, `jwsd.py`, `x509gen.py`; `tests/test_outbound_signing.py` signs with every offered algorithm and, with `OUTBOUND_ARTIFACTS=<dir>`, writes the requests for iya-sts's harness; post-quantum GNAP key proofs are pending rcbj/iya-sts#2709) and the README's [Encryption algorithms](docs/algorithms.md#encryption-algorithms) section (none: the library encrypts and decrypts nothing) are read from the code. Change them with it.
+
 ## Layout
 
 - `src/gnap_caep_risc/` the client, key proofs (mtls, httpsig, jwsd), `pep.py` (the embedded PEP, which imports `iya_pep` and does not vendor it), and `ssf/` (one poll stream)

@@ -1,28 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 # SPDX-License-Identifier: MIT
 
-"""Verify a Security Event Token or an ID token. The key is chosen by kid. none and HMAC are refused."""
+"""Verify a Security Event Token or an ID token. The key is chosen by kid. none and HMAC are refused.
+
+Every algorithm sigalgs verifies: RSA, ECDSA (with ES256K), EdDSA on Ed25519 and Ed448, ML-DSA,
+SLH-DSA and composite ML-DSA. The key must fit the algorithm (kty, crv, and alg for AKP keys).
+"""
 
 import json
 import re
 
 from ..errors import GnapError
-from ..keys import public_key_from_jwk, verify_raw
 from ..codec import b64url_decode
+from ..sigalgs import JWS_ALGS, jws_key, key_fits
 
-ALGS = {
-    "RS256": {"kty": "RSA"},
-    "RS384": {"kty": "RSA"},
-    "RS512": {"kty": "RSA"},
-    "PS256": {"kty": "RSA"},
-    "PS384": {"kty": "RSA"},
-    "PS512": {"kty": "RSA"},
-    "ES256": {"kty": "EC"},
-    "ES384": {"kty": "EC"},
-    "ES512": {"kty": "EC"},
-    "EdDSA": {"kty": "OKP"},
-    "Ed25519": {"kty": "OKP"},
-}
+ALGS = {alg: {"kty": kty} for alg, kty in JWS_ALGS.items()}
 SUPPORTED_JWS_ALGS = list(ALGS)
 
 
@@ -59,14 +51,18 @@ def verify_compact_jws(token: str, keys) -> dict:
         and key.get("kty") == spec["kty"]
         and (not key.get("use") or key.get("use") == "sig")
         and (not key.get("alg") or key.get("alg") == alg)
+        and key_fits(key, alg)
     ]
     if not candidates:
         suffix = f" with kid {kid}" if kid else ""
-        raise GnapError("signature", f"no {spec['kty']} signing key{suffix} was published")
+        raise GnapError("signature", f"no {spec['kty']} signing key for {alg}{suffix} was published")
     data = f"{header_b}.{payload_b}".encode("ascii")
     signature = _b64(sig_b, "signature")
     for jwk in candidates:
-        public = public_key_from_jwk(jwk)
-        if verify_raw(public, alg, data, signature):
+        try:
+            key = jws_key(jwk, alg)
+        except Exception as err:
+            raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {err}", cause=err) from err
+        if key.verify(data, signature):
             return {"header": header, "payload": payload}
     raise GnapError("signature", "the token's signature does not verify against the published keys")
