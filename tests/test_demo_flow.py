@@ -497,8 +497,8 @@ def test_demo_flow_matches_the_policy(tmp_path):
             demo.SESSION[user] = {"person": person, "grant": grant}
         server = _serve(demo.Demo)
         port = server.server_address[1]
-        allowed = "gsid=" + demo.seal({"id": _ALLOWED})
-        denied = "gsid=" + demo.seal({"id": _DENIED})
+        allowed = demo.SESSION_COOKIE + "=" + demo.seal({"id": _ALLOWED})
+        denied = demo.SESSION_COOKIE + "=" + demo.seal({"id": _DENIED})
         for path in ("/attribute-protected", "/orders/42"):
             status, body, _location = _exchange(port, "GET", path)
             _require(status, body, 401, ["<h1>Sign in first</h1>"])

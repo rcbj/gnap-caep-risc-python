@@ -414,20 +414,20 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
         started = conn.getresponse()
         started.read()
         assert started.status == 302
-        pending = _cookie_of(started, "gpending")
+        pending = _cookie_of(started, demo.PENDING_COOKIE)
         nonce = demo.unseal(pending)["ids"][0]
         ref = f"as:{names[index]}"
         digest = finish_hash(nonce, ref, f"{grant_server.base}/gnap")
-        conn.request("GET", f"/callback?hash={quote(digest)}&interact_ref={quote(ref)}", headers={"cookie": f"gpending={pending}"})
+        conn.request("GET", f"/callback?hash={quote(digest)}&interact_ref={quote(ref)}", headers={"cookie": f"{demo.PENDING_COOKIE}={pending}"})
         done = conn.getresponse()
         done.read()
         assert done.status == 303, done.status
         conn.close()
-        return _cookie_of(done, "gsid")
+        return _cookie_of(done, demo.SESSION_COOKIE)
 
-    def home(gsid):
+    def home(sid):
         conn = HTTPConnection("127.0.0.1", port, timeout=20)
-        conn.request("GET", "/live-status", headers={"cookie": f"gsid={gsid}"} if gsid else {})
+        conn.request("GET", "/live-status", headers={"cookie": f"{demo.SESSION_COOKIE}={sid}"} if sid else {})
         body = json.loads(conn.getresponse().read())
         conn.close()
         return body
@@ -442,7 +442,7 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
             assert status["subject"] == f"{names[index]}@example.com", "the live status showed another person's sign-in"
         assert home(None)["signedIn"] is False
         conn = HTTPConnection("127.0.0.1", port, timeout=20)
-        conn.request("POST", "/logout", headers={"cookie": f"gsid={cookies[0]}"})
+        conn.request("POST", "/logout", headers={"cookie": f"{demo.SESSION_COOKIE}={cookies[0]}"})
         conn.getresponse().read()
         conn.close()
         assert home(cookies[0])["signedIn"] is False
@@ -453,8 +453,35 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
         server.server_close()
 
 
+def test_the_demo_cookie_names_are_this_repositorys_own(demo):
+    # Browsers do not separate cookies by port: a generic name (sid, gsid)
+    # would let another demo on the same host overwrite this one's sign-in.
+    assert demo.SESSION_COOKIE == "gnap_caep_risc_python_sid"
+    assert demo.PENDING_COOKIE == "gnap_caep_risc_python_pending"
+
+
 def test_concurrency_the_session_cookie_is_secure_on_https(demo):
     demo.GNAP.config.finish_uri = "https://app.example/callback"
     assert demo._secure() == "; Secure"
     demo.GNAP.config.finish_uri = "http://127.0.0.1:3000/callback"
     assert demo._secure() == ""
+
+
+def test_the_demo_drops_its_own_grant_on_a_401_and_requests_a_new_one(demo, monkeypatch):
+    issued = []
+
+    def request_grant(subject=True, interact=True):
+        assert subject is False and interact is False
+        issued.append(SimpleNamespace(access_token=f"app-{len(issued) + 1}", expires_at=None))
+        return SimpleNamespace(grant=issued[-1])
+
+    monkeypatch.setattr(demo.GNAP, "request_grant", request_grant)
+    first = demo.application_grant()
+    assert demo.application_grant() is first
+    # A 401 for a token that is no longer the cached one leaves the grant alone.
+    assert demo.drop_application_grant({"status": 401, "authorization": "GNAP app-0"}) is False
+    assert demo.application_grant() is first
+    assert demo.drop_application_grant({"status": 401, "authorization": "GNAP app-1"}) is True
+    second = demo.application_grant()
+    assert second is not first and second.access_token == "app-2"
+    assert len(issued) == 2
