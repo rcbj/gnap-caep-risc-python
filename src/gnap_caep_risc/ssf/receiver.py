@@ -46,7 +46,15 @@ class SignalEvent:
 class SignalsReceiver:
     def __init__(self, transmitter, on_end_sessions, tls=None, headers=None, events_requested=None,
                  end_on=None, session_index=None, description=None, poll_interval_ms=5000, max_events=50, log=None,
-                 add_subjects=True):
+                 add_subjects=True, on_unauthorized=None):
+        """``on_unauthorized``, when given, is called with a dict (``status``, ``method``, ``url``,
+        ``authorization``: the Authorization header that was sent) each time the transmitter
+        answers 401. The credential the ``headers`` function used is then no good (a revoked or
+        expired access token, or a finalized grant), and the application drops it so the next
+        call gets a new one. The poll after a 401 it was told about waits the ordinary interval,
+        not the back-off. What the callback raises is logged and otherwise ignored."""
+        if on_unauthorized is not None and not callable(on_unauthorized):
+            raise GnapError("config", "on_unauthorized must be callable")
         if not callable(on_end_sessions):
             raise GnapError("config", "onEndSessions is required")
         if not isinstance(transmitter, str) or not (transmitter.startswith("https://") or transmitter.startswith("http://")):
@@ -61,6 +69,7 @@ class SignalsReceiver:
         self._max_events = max_events
         self._log = log or _Log()
         self._on_end = on_end_sessions
+        self._on_unauthorized = on_unauthorized
         self._index = session_index or MemorySessionIndex()
         self._config = None
         self._stream = None
@@ -144,6 +153,8 @@ class SignalsReceiver:
         if text is not None and "content-type" not in {name.lower() for name in headers}:
             headers["content-type"] = "application/json"
         answer = send(url, method=method, headers=headers, body=text, tls=self._tls, code="ssf")
+        if answer.status == 401:
+            self._unauthorized(method, url, headers)
         parsed = None
         if answer.body:
             try:
@@ -151,6 +162,15 @@ class SignalsReceiver:
             except Exception:
                 parsed = answer.body
         return answer.status, parsed
+
+    def _unauthorized(self, method, url, headers):
+        if self._on_unauthorized is None:
+            return
+        sent = next((value for name, value in headers.items() if name.lower() == "authorization"), None)
+        try:
+            self._on_unauthorized({"status": 401, "method": method, "url": url, "authorization": sent})
+        except Exception as err:
+            self._log.error(f"ssf: on_unauthorized threw: {err}")
 
     def _discover(self):
         urls = well_known_urls(self._transmitter, "ssf-configuration")
@@ -245,7 +265,12 @@ class SignalsReceiver:
                 delay = 0
         except Exception as err:
             self._log.warn(f"ssf: poll failed: {err}")
-            delay = min(self._poll_interval_ms * 4, 60_000)
+            told = (self._on_unauthorized is not None and isinstance(err, GnapError)
+                    and isinstance(err.context, dict) and err.context.get("status") == 401)
+            # A 401 the application was told about: its next credential is
+            # already on the way, so the next poll is not held back.
+            if not told:
+                delay = min(self._poll_interval_ms * 4, 60_000)
         with self._timer_lock:
             if self._running:
                 timer = threading.Timer(delay / 1000, self._loop)
@@ -293,7 +318,7 @@ class SignalsReceiver:
         if status != 200:
             self._ack = ack + self._ack
             self._errs = {**set_errs, **self._errs}
-            raise GnapError("ssf", f"the poll answered {status}: {json.dumps(answer)[:300]}")
+            raise GnapError("ssf", f"the poll answered {status}: {json.dumps(answer)[:300]}", context={"status": status})
         doc = answer if isinstance(answer, dict) else {}
         sets = doc.get("sets") or {}
         for jti, token in sets.items():

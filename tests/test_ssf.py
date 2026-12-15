@@ -10,7 +10,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from gnap_caep_risc import EVENT, SignalsReceiver, subject_of, verify_compact_jws
+from gnap_caep_risc import EVENT, GnapError, SignalsReceiver, subject_of, verify_compact_jws
 from gnap_caep_risc.codec import b64url
 from gnap_caep_risc.ssf.session import TrackedSession
 
@@ -54,6 +54,8 @@ class _State:
         self.created = 0
         self.authorization = ""
         self.base = ""
+        # The one access token the stub accepts; anything else is answered 401.
+        self.token = "app-token"
 
 
 def start_transmitter():
@@ -87,7 +89,7 @@ def start_transmitter():
             text = self._read()
             state.authorization = self.headers.get("authorization") or ""
             path = self.path.split("?", 1)[0]
-            if state.authorization != "GNAP app-token" and path != "/.well-known/ssf-configuration" and not path.startswith("/jwks"):
+            if state.authorization != f"GNAP {state.token}" and path != "/.well-known/ssf-configuration" and not path.startswith("/jwks"):
                 self._out(401, {"error": "invalid_token"})
                 return
             if path == "/.well-known/ssf-configuration":
@@ -237,3 +239,120 @@ def test_polls_with_the_gnap_token_and_acknowledges(stub):
     assert stub.errs[bad]["err"] == "invalid_key"
     receiver.verify("abc")
     receiver.stop()
+
+
+def test_a_401_is_reported_and_the_next_poll_uses_a_new_grant():
+    """The transmitter stops accepting the application's grant (revoked, or its
+    grant finalized): the receiver tells the application, which drops its
+    cached grant, and the next poll is made with a new one and succeeds."""
+    server, state = start_transmitter()
+    state.token = "grant-1"
+    issued = []
+    cached = []
+    told = []
+    seen = []
+
+    def grant():
+        if not cached:
+            issued.append(f"grant-{len(issued) + 1}")
+            cached.append(issued[-1])
+        return cached[0]
+
+    def dropped(info):
+        told.append(info)
+        if cached and info["authorization"] == f"GNAP {cached[0]}":
+            cached.clear()
+
+    class Quiet:
+        def info(self, *args):
+            return
+
+        def warn(self, *args):
+            return
+
+        def error(self, *args):
+            return
+
+    try:
+        receiver = SignalsReceiver(
+            state.base,
+            lambda ids, event: None,
+            headers=lambda request: {"authorization": f"GNAP {grant()}"},
+            poll_interval_ms=60_000,
+            log=Quiet(),
+            on_unauthorized=dropped,
+        )
+        receiver.on("*", lambda event: seen.append(event))
+        receiver.start()
+        receiver.stop()
+        assert issued == ["grant-1"]
+
+        state.token = "grant-2"
+        with pytest.raises(GnapError) as caught:
+            receiver.poll_once()
+        assert caught.value.context == {"status": 401}
+        assert len(told) == 1
+        assert told[0]["status"] == 401
+        assert told[0]["method"] == "POST"
+        assert told[0]["url"].endswith("/ssf/poll/s1")
+        assert told[0]["authorization"] == "GNAP grant-1"
+        assert cached == []
+
+        deliver(state, EVENT.session_revoked, {"format": "opaque", "id": "x"})
+        assert receiver.poll_once() is False
+        assert issued == ["grant-1", "grant-2"]
+        assert state.authorization == "GNAP grant-2"
+        assert len(seen) == 1
+        assert len(told) == 1
+    finally:
+        server.shutdown()
+
+
+def test_a_401_does_not_hold_the_next_poll_back_when_the_application_was_told():
+    waits = []
+
+    class Quiet:
+        def info(self, *args):
+            return
+
+        def warn(self, *args):
+            return
+
+        def error(self, *args):
+            return
+
+    for callback in (None, lambda info: None):
+        receiver = SignalsReceiver("https://t.example", lambda ids, event: None, poll_interval_ms=1000,
+                                   log=Quiet(), on_unauthorized=callback)
+
+        def refuse():
+            raise GnapError("ssf", "the poll answered 401", context={"status": 401})
+
+        receiver.poll_once = refuse
+        receiver._running = True
+
+        class Timer:
+            def __init__(self, delay, _fn):
+                waits.append(delay)
+                self.daemon = True
+
+            def start(self):
+                return
+
+            def cancel(self):
+                return
+
+        import gnap_caep_risc.ssf.receiver as module
+        saved = module.threading.Timer
+        module.threading.Timer = Timer
+        try:
+            receiver._loop()
+        finally:
+            module.threading.Timer = saved
+        receiver._running = False
+    assert waits == [4.0, 1.0]
+
+
+def test_on_unauthorized_must_be_callable():
+    with pytest.raises(GnapError, match="on_unauthorized"):
+        SignalsReceiver("https://t.example", lambda ids, event: None, on_unauthorized="drop")
