@@ -57,7 +57,7 @@ def test_signed_in_home_has_three_tabs():
     demo.SESSION["local"] = {"person": person, "grant": None}
     demo.GNAP = SimpleNamespace(pep=lambda: None, config=SimpleNamespace(finish_uri="http://127.0.0.1/callback"))
     demo.GNAP_ERROR = None
-    cookie = f"gsid={demo.seal({'id': 'local'})}"
+    cookie = f"{demo.SESSION_COOKIE}={demo.seal({'id': 'local'})}"
     server = _start()
     port = server.server_address[1]
     try:

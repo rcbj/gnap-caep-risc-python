@@ -58,9 +58,15 @@ def _args(argv):
 PUBLIC_URL, PUBLIC_GIVEN = _args(sys.argv[1:])
 PORT = int(os.environ.get("PORT") or 3000)
 
+# The cookie names carry this repository's name: browsers do not separate
+# cookies by port, so two demos on one host under a shared name (sid, gsid)
+# would overwrite each other's sign-in.
+SESSION_COOKIE = "gnap_caep_risc_python_sid"
+PENDING_COOKIE = "gnap_caep_risc_python_pending"
+
 GNAP = None
 GNAP_ERROR = None
-# Each browser's sign-in, keyed by its own gsid cookie. Never a process-wide
+# Each browser's sign-in, keyed by its own SESSION_COOKIE cookie. Never a process-wide
 # "current" or "latest" user.
 SESSION = {}
 RECEIVER = None
@@ -170,6 +176,25 @@ def application_grant():
         return _APP_GRANT
 
 
+def drop_application_grant(info):
+    """The receiver's on_unauthorized: the transmitter answered 401 to the
+    application's own grant (revoked, expired, or its grant finalized). Drop it,
+    so the next poll's headers request a new one. Only the grant whose token was
+    sent is dropped: a 401 that arrives after another caller already replaced it
+    leaves the new grant alone."""
+    global _APP_GRANT
+    sent = str((info or {}).get("authorization") or "")
+    with _APP_GRANT_LOCK:
+        grant = _APP_GRANT
+        if grant is None:
+            return False
+        if sent and sent != f"GNAP {grant.access_token}":
+            return False
+        _APP_GRANT = None
+    print("ssf: the transmitter refused the application's grant (401); a new one is requested for the next poll")
+    return True
+
+
 def _expiring(grant):
     expires_at = getattr(grant, "expires_at", None)
     return expires_at is not None and expires_at - _APP_GRANT_MARGIN_MS <= time.time() * 1000
@@ -276,6 +301,7 @@ def start_receiver():
             ended,
             tls=gnap.tls(),
             headers=_ssf_headers,
+            on_unauthorized=drop_application_grant,
             description=f"gnap-caep-risc demo ({gnap.config.application})",
             poll_interval_ms=interval,
             session_index=INDEX,
@@ -743,7 +769,7 @@ class Demo(BaseHTTPRequestHandler):
             self._send(500, _page("Error", f"<h1>Something went wrong</h1><p>{_esc(err)}</p><p><a href=\"/\">Home</a></p>"))
 
     def _session(self):
-        token = _cookie(self.headers.get("cookie"), "gsid")
+        token = _cookie(self.headers.get("cookie"), SESSION_COOKIE)
         opened = unseal(token)
         if not isinstance(opened, dict):
             return None
@@ -835,15 +861,15 @@ class Demo(BaseHTTPRequestHandler):
             secure = "; Secure"
         self._send(302, "", {
             "location": started.redirect_url,
-            "set-cookie": f"gpending={pending}; Path=/callback; Max-Age=600; HttpOnly; SameSite=Lax{secure}",
+            "set-cookie": f"{PENDING_COOKIE}={pending}; Path=/callback; Max-Age=600; HttpOnly; SameSite=Lax{secure}",
             "cache-control": "no-store",
         })
 
     def _callback(self, query):
-        pending = unseal(_cookie(self.headers.get("cookie"), "gpending"))
+        pending = unseal(_cookie(self.headers.get("cookie"), PENDING_COOKIE))
         ids = pending.get("ids") if isinstance(pending, dict) else []
         flat = {key: values[0] for key, values in query.items() if values}
-        clear = "gpending=; Path=/callback; Max-Age=0; HttpOnly; SameSite=Lax"
+        clear = f"{PENDING_COOKIE}=; Path=/callback; Max-Age=0; HttpOnly; SameSite=Lax"
         try:
             done = client().finish_redirect(flat, ids or [])
             if done.grant.subject is None:
@@ -858,13 +884,13 @@ class Demo(BaseHTTPRequestHandler):
         SESSION[local] = {"person": grant.subject, "grant": grant}
         if grant.subject is not None:
             _watch(local, grant, grant.subject)
-        cookies = [f"gsid={seal({'id': local})}; Path=/; HttpOnly; SameSite=Lax{_secure()}"]
+        cookies = [f"{SESSION_COOKIE}={seal({'id': local})}; Path=/; HttpOnly; SameSite=Lax{_secure()}"]
         if extra:
             cookies.append(extra)
         self._send(303, "", {"location": "/", "set-cookie": cookies, "cache-control": "no-store"})
 
     def _logout(self):
-        token = _cookie(self.headers.get("cookie"), "gsid")
+        token = _cookie(self.headers.get("cookie"), SESSION_COOKIE)
         opened = unseal(token)
         if isinstance(opened, dict):
             local = opened.get("id")
@@ -881,7 +907,7 @@ class Demo(BaseHTTPRequestHandler):
                     print(f"revoke: {err}")
         self._send(303, "", {
             "location": "/",
-            "set-cookie": f"gsid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{_secure()}",
+            "set-cookie": f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{_secure()}",
             "cache-control": "no-store",
         })
 
