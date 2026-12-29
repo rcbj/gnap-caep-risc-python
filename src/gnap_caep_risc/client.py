@@ -451,9 +451,11 @@ class GnapClient:
         if not isinstance(finish, str) or not finish:
             raise GnapError("protocol", "the grant response has no interaction finish nonce")
         cont = self._continuation(answer.get("continue"), "continue")
+        # The id is what the application keeps in a cookie or a URL, so it is a random value of its
+        # own: the client nonce is an input of the interaction-finish hash and never leaves here.
         pending = PendingGrant(
-            id=client_nonce,
-            client_nonce=client_nonce,
+            id=b64url(os.urandom(32)),
+            _client_nonce=client_nonce,
             server_nonce=finish,
             hash_method="sha-256",
             continuation=cont,
@@ -485,7 +487,7 @@ class GnapClient:
         for pending in self._pending.values():
             if allowed_ids is not None and pending.id not in allowed_ids:
                 continue
-            expected = interaction_hash(pending.client_nonce, pending.server_nonce, interact_ref, pending.grant_endpoint)
+            expected = interaction_hash(pending._client_nonce, pending.server_nonce, interact_ref, pending.grant_endpoint)
             if not hash_equal(digest, expected):
                 continue
             if time.time() * 1000 - pending.created_at > self.config.transaction_ttl_sec * 1000:

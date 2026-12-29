@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from gnap_caep_risc import GnapClient, GnapError, create_self_signed_key_pair, interaction_hash, load_client_key, public_key_object
-from gnap_caep_risc.codec import b64url, sha256
+from gnap_caep_risc.codec import b64url, b64url_decode, sha256
 from gnap_caep_risc.keys import fingerprint256, public_key_from_jwk
 
 ID_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -375,6 +375,20 @@ def test_refuses_front_channel_foreign_and_a_hash_that_is_not_ours(stub):
     with pytest.raises(GnapError, match="this browser"):
         presenting.finish_redirect(f"hash=nope&interact_ref=ref-1", [result.pending.id])
 
+
+
+def test_the_pending_id_is_its_own_random_value_and_the_nonce_stays_inside(stub):
+    gnap = _client(stub, "httpsig")
+    result, request = _started(gnap, stub)
+    nonce = request["interact"]["finish"]["nonce"]
+    pending = result.pending
+    assert pending.id != nonce and len(b64url_decode(pending.id)) == 32
+    public = {name: value for name, value in vars(pending).items() if not name.startswith("_")}
+    assert nonce not in repr(public) and nonce not in repr(pending) and nonce not in str(pending)
+    digest = finish_hash(nonce, "ref-id", f"{stub.base}/gnap")
+    with pytest.raises(GnapError, match="this browser"):
+        gnap.finish_redirect({"hash": digest, "interact_ref": "ref-id"}, [nonce])
+    assert gnap._match(digest, "ref-id", [pending.id]) is pending, "finish_redirect takes the new id unchanged"
 
 def test_finishes_a_redirect_checks_the_id_token_and_rotates(stub):
     stub.seen = []

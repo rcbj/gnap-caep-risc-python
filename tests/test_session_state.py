@@ -534,7 +534,7 @@ def test_a_provider_error_is_raised_and_deletes_nothing():
     failing = MemorySessionIndex(store=store, cache_key_provider=CallbackCacheKeyProvider(lambda: ("k1", KEY_1), down, INDEX))
     with pytest.raises(ConnectionError):
         _has(failing, "L-1")
-    assert MemorySessionIndex(store=store, cache_key_provider=_static()).contains("L-1")
+    assert _has(MemorySessionIndex(store=store, cache_key_provider=_static()), "L-1")
 
 
 def test_an_unknown_kid_is_a_miss_and_a_removal_still_removes_it():
@@ -584,7 +584,7 @@ def test_indexes_over_one_memory_store_share_its_key():
     one, two = MemorySessionIndex(store=store), MemorySessionIndex(store=store)
     one.add(_session("L-1"))
     assert _has(two, "L-1") and two.by_person("urn:uuid:alice") == ["L-1"]
-    assert not MemorySessionIndex().contains("L-1")
+    assert not _has(MemorySessionIndex(), "L-1")
 
 
 def test_an_entry_is_listed_before_it_is_written():

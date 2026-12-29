@@ -54,7 +54,7 @@ started = gnap.request_grant()
 done = gnap.finish_redirect(query, [started.pending.id])
 ```
 
-`request_grant` returns a redirect and a pending grant. `finish_redirect` checks the interaction hash against grants this process started, then continues the grant with the key proof. Pass the pending ids this browser was given as `allowed_ids`.
+`request_grant` returns a redirect and a pending grant. `finish_redirect` checks the interaction hash against grants this process started, then continues the grant with the key proof. Pass the pending ids this browser was given as `allowed_ids`. A pending id is a random 32-byte value of its own, safe to keep in a cookie or a URL; the interaction nonce stays inside the client.
 
 `resolve_config` and `read_config_file` load the same document without starting a grant.
 

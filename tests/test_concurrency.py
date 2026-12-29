@@ -114,7 +114,7 @@ def test_concurrency_one_finish_presented_by_many_threads_continues_once(grant_s
     gnap = _client(grant_server, "httpsig")
     for _round in range(5):
         started = gnap.request_grant()
-        digest = finish_hash(started.pending.client_nonce, "ref-x", f"{grant_server.base}/gnap")
+        digest = finish_hash(started.pending._client_nonce, "ref-x", f"{grant_server.base}/gnap")
         out, errors = _race(lambda index: gnap.finish_redirect({"hash": digest, "interact_ref": "ref-x"}, [started.pending.id]), 8)
         assert sum(1 for done in out if done is not None) == 1
         assert len(errors) == 7 and all(isinstance(error, GnapError) for error in errors)
@@ -126,7 +126,7 @@ def test_concurrency_several_people_sign_in_at_once_and_get_their_own_grants(gra
 
     def sign_in(index):
         started = gnap.request_grant()
-        digest = finish_hash(started.pending.client_nonce, f"as:{people[index]}", f"{grant_server.base}/gnap")
+        digest = finish_hash(started.pending._client_nonce, f"as:{people[index]}", f"{grant_server.base}/gnap")
         return gnap.finish_redirect({"hash": digest, "interact_ref": f"as:{people[index]}"}, [started.pending.id])
 
     out, errors = _race(sign_in, len(people))
