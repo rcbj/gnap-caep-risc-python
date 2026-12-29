@@ -80,10 +80,14 @@ JWS_ALGS = {alg: row.kty for alg, row in jose.ALGORITHMS.items()}
 assert {alg for alg, kty in JWS_ALGS.items() if kty == "AKP"} == set(_MLDSA) | set(_SLHDSA) | set(_COMPOSITE)
 
 
+class KeyRefused(ValueError):
+    """A key this library refuses, with this library's own fixed reason (never a dependency's text)."""
+
+
 def _b64u(value) -> bytes:
     raw = b64url_canonical(value)
     if raw is None:
-        raise ValueError("a key member is not base64url")
+        raise KeyRefused("a key member is not base64url")
     return raw
 
 
@@ -181,39 +185,39 @@ def key_fits(jwk: dict, alg: str) -> bool:
 def jws_key(jwk: dict, alg: str) -> JwsKey:
     """The verifier for alg with this JWK. ValueError when the key cannot be read or does not fit alg."""
     if not key_fits(jwk, alg):
-        raise ValueError(f"the {jwk.get('kty') if isinstance(jwk, dict) else ''} key does not fit {alg}")
+        raise KeyRefused(f"the {jwk.get('kty') if isinstance(jwk, dict) else ''} key does not fit {alg}")
     kty = JWS_ALGS[alg]
     if kty == "RSA":
         n, e = _uint(jwk.get("n")), _uint(jwk.get("e"))
         if n.bit_length() < MIN_RSA_BITS:
-            raise ValueError(f"the RSA key has {n.bit_length()} bits, under {MIN_RSA_BITS}")
+            raise KeyRefused(f"the RSA key has {n.bit_length()} bits, under {MIN_RSA_BITS}")
         if e < 3 or e % 2 == 0:
-            raise ValueError("the RSA exponent is below 3 or even")
+            raise KeyRefused("the RSA exponent is below 3 or even")
         return _standard(alg, jwk, (n.bit_length() + 7) // 8)
     if kty == "EC":
         crv, _hash_name = _ECDSA[alg]
         _curve, size = _EC[crv]
         x, y = _b64u(jwk.get("x")), _b64u(jwk.get("y"))
         if len(x) != size or len(y) != size:
-            raise ValueError(f"the {crv} key's coordinates are not {size} octets")
+            raise KeyRefused(f"the {crv} key's coordinates are not {size} octets")
         return _standard(alg, jwk, 2 * size)
     if kty == "OKP":
         _cls, key_size, sig_size = _OKP[jwk["crv"]]
         raw = _b64u(jwk.get("x"))
         if len(raw) != key_size:
-            raise ValueError(f"the {jwk['crv']} key is not {key_size} octets")
+            raise KeyRefused(f"the {jwk['crv']} key is not {key_size} octets")
         return _standard(alg, jwk, sig_size)
     pub = _b64u(jwk.get("pub"))
     if alg in _MLDSA:
         cls, key_size, sig_size = _MLDSA[alg]
         if len(pub) != key_size:
-            raise ValueError(f"the {alg} key is not {key_size} octets")
+            raise KeyRefused(f"the {alg} key is not {key_size} octets")
         key = cls.from_public_bytes(pub)
         return _iya(alg, lambda data, signature: len(signature) == sig_size and _call(key.verify, signature, data))
     if alg in _SLHDSA:
         module, key_size, sig_size = _SLHDSA[alg]
         if len(pub) != key_size:
-            raise ValueError(f"the {alg} key is not {key_size} octets")
+            raise KeyRefused(f"the {alg} key is not {key_size} octets")
         return _iya(alg, lambda data, signature: len(signature) == sig_size and _call(module.verify, pub, data, signature))
     return _iya(alg, _composite(alg, pub))
 
@@ -226,7 +230,7 @@ def _composite(alg: str, pub: bytes):
     if trad in _OKP:
         cls, key_size, sig_size = _OKP[trad]
         if len(trad_pub) != key_size:
-            raise ValueError(f"the {alg} key is not {ml_key_size + key_size} octets")
+            raise KeyRefused(f"the {alg} key is not {ml_key_size + key_size} octets")
         trad_key = cls.from_public_bytes(trad_pub)
 
         def check_trad(message, signature):
@@ -238,7 +242,7 @@ def _composite(alg: str, pub: bytes):
         elif len(trad_pub) == 2 * size + 1 and trad_pub[0] == 4:  # -07: 0x04 || x || y
             point = trad_pub
         else:
-            raise ValueError(f"the {alg} key is the wrong length")
+            raise KeyRefused(f"the {alg} key is the wrong length")
         trad_key = ec.EllipticCurvePublicKey.from_encoded_point(curve(), point)
 
         def check_trad(message, signature):

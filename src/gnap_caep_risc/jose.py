@@ -210,7 +210,9 @@ def public_key(jwk: dict):
     except Exception as err:
         # joserfc's own words stay out of what a caller sees (they are logged at debug).
         _log.debug("joserfc refused a %s key: %r", jwk["kty"], err)
-        raise ValueError(f"the {jwk['kty']} key cannot be imported") from err
+        from .sigalgs import KeyRefused
+
+        raise KeyRefused(f"the {jwk['kty']} key cannot be imported") from err
 
 
 def private_key(kty: str, native):

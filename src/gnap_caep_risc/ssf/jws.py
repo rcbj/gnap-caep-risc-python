@@ -17,7 +17,7 @@ import logging
 from .. import jose
 from ..errors import GnapError
 from ..codec import b64url_canonical
-from ..sigalgs import JWS_ALGS, jws_key, key_fits
+from ..sigalgs import JWS_ALGS, KeyRefused, jws_key, key_fits
 
 _log = logging.getLogger(__name__)
 
@@ -51,6 +51,10 @@ def _verify_compact_jws(token: str, keys) -> dict:
     if len(parts) != 3 or not parts[0] or not parts[1] or not parts[2]:
         raise GnapError("signature", "the token is not a compact JWS")
     header_b, payload_b, sig_b = parts
+    # The limits are on the encoded segments, checked before anything is decoded or parsed.
+    if (len(header_b) > jose.MAX_HEADER_OCTETS or len(payload_b) > jose.MAX_PAYLOAD_OCTETS
+            or len(sig_b) > jose.MAX_SIGNATURE_OCTETS):
+        raise GnapError("signature", "the token is larger than this client accepts")
     try:
         header = json.loads(_b64(header_b, "header").decode("utf-8"))
         payload = json.loads(_b64(payload_b, "payload").decode("utf-8"))
@@ -89,8 +93,12 @@ def _verify_compact_jws(token: str, keys) -> dict:
         try:
             key = jws_key(jwk, alg)
         except Exception as err:
-            # sigalgs' and jose's ValueErrors are this library's own fixed text, never joserfc's.
-            reason = str(err) if isinstance(err, ValueError) else "it cannot be imported"
+            # Only this library's own reasons (KeyRefused) are shown; a dependency's text is logged.
+            if isinstance(err, KeyRefused):
+                reason = str(err)
+            else:
+                _log.debug("reading the %s key raised: %r", alg, err)
+                reason = "it cannot be imported"
             raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {reason}", cause=err) from err
         try:
             verified = key.verify_compact(extracted)

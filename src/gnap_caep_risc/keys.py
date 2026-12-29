@@ -10,6 +10,7 @@ SLH-DSA pure with an empty context, composites per draft-ietf-jose-pq-composite-
 
 import hashlib
 import json
+import logging
 import re
 
 from cryptography import x509
@@ -20,6 +21,8 @@ from .codec import b64url
 from .errors import GnapError
 from .signer import SIGNING_ALGS, Signer, load_signer, private_pem
 from .signer import jwk_thumbprint as signer_thumbprint
+
+_log = logging.getLogger(__name__)
 
 PROOFS = ("mtls", "httpsig", "jwsd")
 # Every algorithm the client instance key can sign a key proof with (signer.SIGNING_ALGS).
@@ -115,7 +118,8 @@ def public_key_from_jwk(jwk: dict):
     except GnapError:
         raise
     except Exception as err:
-        raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {err}", cause=err) from err
+        _log.debug("reading a %s public key raised: %r", kty, err)
+        raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read", cause=err) from err
     raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: unsupported {kty}")
 
 

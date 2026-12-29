@@ -401,3 +401,63 @@ def test_the_library_never_changes_the_warnings_filters():
         text = path.read_text()
         for name in ("catch_warnings", "filterwarnings", "simplefilter"):
             assert name not in text, f"{path} uses warnings.{name}"
+
+
+@pytest.mark.parametrize("where", ["header", "payload", "signature"])
+def test_an_oversized_segment_is_refused_before_it_is_decoded(where, monkeypatch):
+    from gnap_caep_risc import codec
+    from gnap_caep_risc.ssf import jws as ssf_jws
+
+    token, keys = _fresh_es256({"alg": "ES256", "kid": "fresh"})
+    parts = token.split(".")
+    index = ("header", "payload", "signature").index(where)
+    limit = {"header": jose.MAX_HEADER_OCTETS, "payload": jose.MAX_PAYLOAD_OCTETS,
+             "signature": jose.MAX_SIGNATURE_OCTETS}[where]
+    parts[index] = "A" * (limit + 4)  # 200 KB and more, not even valid JSON once decoded
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("an oversized segment was decoded")
+
+    monkeypatch.setattr(ssf_jws, "b64url_canonical", never)
+    monkeypatch.setattr(codec, "b64url_canonical", never)
+    with pytest.raises(GnapError, match="^the token is larger than this client accepts$") as caught:
+        verify_compact_jws(".".join(parts), keys)
+    assert caught.value.code == "signature"
+
+
+def test_a_200_kb_header_gets_the_size_message():
+    token, keys = _fresh_es256({"alg": "ES256", "kid": "fresh", "pad": "h" * 200_000})
+    with pytest.raises(GnapError, match="^the token is larger than this client accepts$"):
+        verify_compact_jws(token, keys)
+
+
+def test_a_dependencys_text_never_reaches_the_key_message(monkeypatch):
+    from gnap_caep_risc import sigalgs
+
+    vector = _valid_vector("ML-DSA-44")
+
+    class Boom:
+        @staticmethod
+        def from_public_bytes(_raw):
+            raise ValueError("a dependency's own words")
+
+    monkeypatch.setitem(sigalgs._MLDSA, "ML-DSA-44", (Boom, *sigalgs._MLDSA["ML-DSA-44"][1:]))
+    with pytest.raises(GnapError, match="cannot be read: it cannot be imported$") as caught:
+        verify_compact_jws(vector["token"], vector["jwks"]["keys"])
+    assert "own words" not in str(caught.value)
+
+
+def test_the_librarys_own_key_reason_is_kept():
+    vector = _valid_vector("ES256")
+    key = dict(vector["jwks"]["keys"][0])
+    key["x"] = _b64(b"\x01" * 31)
+    with pytest.raises(GnapError, match="coordinates are not 32 octets"):
+        verify_compact_jws(vector["token"], [key])
+
+
+def test_public_key_from_jwk_keeps_dependency_text_out():
+    from gnap_caep_risc.keys import public_key_from_jwk
+
+    with pytest.raises(GnapError) as caught:
+        public_key_from_jwk({"kty": "EC", "crv": "P-256", "kid": "k", "x": "AA", "y": "AA"})
+    assert str(caught.value).endswith("the key k cannot be read")
