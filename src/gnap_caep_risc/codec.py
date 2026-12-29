@@ -18,6 +18,22 @@ def b64url_decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + pad)
 
 
+def b64url_canonical(value) -> bytes | None:
+    """The octets of an unpadded base64url value, or None when it is not the one encoding of them.
+
+    Refuses padding, characters outside the URL-safe alphabet, a length of 1 mod 4, and spare
+    low bits in the last character (a value whose re-encoding differs from it)."""
+    if not isinstance(value, str) or len(value) % 4 == 1:
+        return None
+    if not all(c.isascii() and (c.isalnum() or c in "-_") for c in value):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except Exception:
+        return None
+    return raw if b64url(raw) == value else None
+
+
 def b64std(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
