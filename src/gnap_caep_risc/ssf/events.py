@@ -46,9 +46,20 @@ DEFAULT_EVENTS_REQUESTED = [
     Event.sessions_revoked, Event.account_credential_change_required,
 ]
 
+# The events that end the person's sessions: the receiver calls on_end_sessions and removes them
+# from the session index, through its store, so every process sharing it sees the removal.
+# credential-change, token-claims-change and identifier-changed do not end a session, as in
+# earlier releases. Each is still handled when it is delivered.
 DEFAULT_ENDING_EVENTS = [
     Event.session_revoked, Event.account_disabled, Event.account_purged, Event.credential_compromise, Event.sessions_revoked,
 ]
+
+
+# The opt-in to end sessions on a credential, claims or identifier change as well:
+# SignalsReceiver(..., end_on=[*DEFAULT_ENDING_EVENTS, *OPTIONAL_ENDING_EVENTS],
+#     events_requested=[*DEFAULT_EVENTS_REQUESTED, Event.identifier_changed]).
+# identifier-changed is not requested by default, so it must be requested to be delivered.
+OPTIONAL_ENDING_EVENTS = [Event.credential_change, Event.token_claims_change, Event.identifier_changed]
 
 
 def _simple(identifier, issuer):
