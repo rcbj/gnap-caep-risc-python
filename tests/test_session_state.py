@@ -1,0 +1,457 @@
+# SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
+# SPDX-License-Identifier: MIT
+"""The GNAP client's state: the session index, the rotation, the revoked register: sealed entries, key providers, hashed slots,
+lifetimes, compare-and-set, Shared Signals removal through a shared store, and redaction."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+from datetime import datetime, timedelta, timezone
+
+
+def _has(index, local_id):
+    return index.get(local_id) is not None
+
+import pytest
+
+from gnap_caep_risc import EVENT, MemorySessionIndex, SignalsReceiver
+from gnap_caep_risc.client import Continuation, Grant, PendingGrant
+from gnap_caep_risc.ssf.session import TrackedSession
+from gnap_caep_risc.token_cache import (
+    AAD_LABEL,
+    CallbackCacheKeyProvider,
+    MemoryRecordStore,
+    RandomCacheKeyProvider,
+    StaticCacheKeyProvider,
+    harden_process,
+    redact,
+)
+
+from test_client import _client, start_server
+from test_ssf import deliver, start_transmitter
+
+KEY_1 = bytes(range(32))
+KEY_2 = bytes(range(32, 64))
+INDEX = bytes(range(64, 96))
+
+
+def _static():
+    return StaticCacheKeyProvider({"k1": KEY_1}, "k1", INDEX)
+
+
+def _session(local_id, person="alice", sid="IDP-1", email=None, expires_at=None):
+    return TrackedSession(local_id, f"urn:uuid:{person}", email or f"{person}@example.com", sid, expires_at)
+
+
+class _Quiet:
+    def info(self, *args):
+        return
+
+    def warn(self, *args):
+        return
+
+    def error(self, *args):
+        return
+
+
+class _JsonStore:
+    """An application store without compare_and_set, holding JSON text as Redis or SQL would."""
+
+    def __init__(self):
+        self.rows = {}
+        self.lock = threading.Lock()
+
+    def get(self, slot):
+        with self.lock:
+            raw = self.rows.get(slot)
+        return json.loads(raw) if raw else None
+
+    def set(self, slot, record):
+        with self.lock:
+            self.rows[slot] = json.dumps(record)
+
+    def delete(self, slot):
+        with self.lock:
+            self.rows.pop(slot, None)
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+# -- sealed entries and key providers --------------------------------------------------------
+
+
+def test_the_default_index_is_sealed_and_holds_no_identifier():
+    index = MemorySessionIndex()
+    index.add(_session("L-1", email="Alice@Example.com"))
+    store = index.cache.store
+    dumped = json.dumps({slot: store.get(slot) for slot in store.slots()})
+    for clear in ("L-1", "alice", "IDP-1", "example.com"):
+        assert clear not in dumped
+    record = store.get(index.cache.slot("L-1"))
+    assert set(record) == {"v", "kid", "nonce", "ct", "version"} and record["v"] == 1
+    assert _has(index, "L-1") and index.by_person("urn:uuid:alice") == ["L-1"]
+    assert index.by_email("ALICE@example.com") == ["L-1"] and index.by_idp_session("IDP-1") == ["L-1"]
+    assert isinstance(index.cache._provider, RandomCacheKeyProvider)
+
+
+def test_a_tampered_or_moved_envelope_is_no_session_and_is_deleted():
+    store = MemoryRecordStore()
+    index = MemorySessionIndex(store=store, cache_key_provider=_static())
+    index.add(_session("L-1"))
+    index.add(_session("L-2", person="bob", sid="IDP-2"))
+    store.set(index.cache.slot("L-2"), store.get(index.cache.slot("L-1")))
+    assert not _has(index, "L-2") and store.get(index.cache.slot("L-2")) is None
+    record = store.get(index.cache.slot("L-1"))
+    ct = bytearray(base64.urlsafe_b64decode(record["ct"] + "=="))
+    ct[-1] ^= 1
+    record["ct"] = _b64(bytes(ct))
+    store.set(index.cache.slot("L-1"), record)
+    assert not _has(index, "L-1") and store.get(index.cache.slot("L-1")) is None
+
+
+def test_rotation_reads_by_kid_and_a_retired_key_is_no_session():
+    store = MemoryRecordStore()
+    MemorySessionIndex(store=store, cache_key_provider=_static()).add(_session("L-old"))
+    rotated = MemorySessionIndex(store=store, cache_key_provider=StaticCacheKeyProvider({"k1": KEY_1, "k2": KEY_2}, "k2", INDEX))
+    assert _has(rotated, "L-old")
+    rotated.add(_session("L-new"))
+    assert store.get(rotated.cache.slot("L-new"))["kid"] == "k2"
+    retired = MemorySessionIndex(store=store, cache_key_provider=StaticCacheKeyProvider({"k2": KEY_2}, "k2", INDEX))
+    assert _has(retired, "L-new") and not _has(retired, "L-old")
+
+
+def test_a_callback_provider_for_a_kms():
+    provider = CallbackCacheKeyProvider(lambda: ("kms-1", KEY_1), lambda kid: KEY_1 if kid == "kms-1" else None, INDEX)
+    index = MemorySessionIndex(store=MemoryRecordStore(), cache_key_provider=provider)
+    index.add(_session("L-1"))
+    assert _has(index, "L-1")
+
+
+def test_an_application_store_without_a_provider_is_unencrypted_with_one_warning(caplog):
+    store = _JsonStore()
+    with caplog.at_level(logging.WARNING):
+        index = MemorySessionIndex(store=store)
+    assert len([r for r in caplog.records if "cache_key_provider" in r.getMessage()]) == 1
+    index.add(_session("L-1"))
+    slot = index.cache.slot("L-1")
+    assert slot == _b64(hashlib.sha256(b"L-1").digest())
+    assert store.get(slot)["v"] == 0
+    assert index.by_person("urn:uuid:alice") == ["L-1"]
+    keyed = MemorySessionIndex(store=store, cache_key_provider=_static())
+    assert not _has(keyed, "L-1"), "a plaintext record is no session once a key is configured"
+
+
+def test_slots_are_hmacs_of_the_local_id_and_the_identifiers():
+    index = MemorySessionIndex(store=MemoryRecordStore(), cache_key_provider=_static())
+    index.add(_session("L-1"))
+    assert index.cache.slot("L-1") == _b64(hmac.new(INDEX, b"L-1", hashlib.sha256).digest())
+    slots = set(index.cache.store.slots())
+    for kind, value in (("sub", "urn:uuid:alice"), ("email", "alice@example.com"), ("sid", "IDP-1")):
+        assert "i." + _b64(hmac.new(INDEX, f"{kind}\0{value}".encode(), hashlib.sha256).digest()) in slots
+
+
+def test_the_default_path_works_with_every_option_off():
+    index = MemorySessionIndex(idle_timeout_ms=0, absolute_lifetime_ms=0)
+    index.add(_session("L-1"))
+    assert index.get("L-1").person == "urn:uuid:alice"
+    index.remove("L-1")
+    assert len(index.cache.store) == 0
+
+
+# -- lifetimes --------------------------------------------------------------------------------
+
+
+def test_idle_absolute_and_the_session_s_own_end_are_checked_at_read():
+    clock = _Clock()
+    index = MemorySessionIndex(store=MemoryRecordStore(), cache_key_provider=_static(), idle_timeout_ms=3_600_000,
+                               absolute_lifetime_ms=10_800_000, clock=clock)
+    index.add(_session("L-1"))
+    clock.now += 3_000
+    assert _has(index, "L-1")
+    clock.now += 3_601
+    assert not _has(index, "L-1")
+    assert index.cache.store.slots() == []
+    index.add(_session("L-2"))
+    for _ in range(4):
+        clock.now += 2_400
+        assert _has(index, "L-2")
+    clock.now += 1_201
+    assert not _has(index, "L-2")
+    ends = (clock.now + 60) * 1000
+    index.add(_session("L-4", expires_at=ends))
+    assert index.get("L-4").expires_at == ends
+    clock.now += 61
+    assert not _has(index, "L-4") and index.by_person("urn:uuid:alice") == []
+
+
+def test_an_expired_session_is_gone_from_get_snapshot_and_lookups():
+    index = MemorySessionIndex()
+    index.add(_session("L-1", expires_at=datetime.now(timezone.utc) - timedelta(seconds=5)))
+    index.add(_session("L-2"))
+    assert index.get("L-1") is None
+    assert [one.local_id for one in index.snapshot()] == ["L-2"]
+    assert index.by_person("urn:uuid:alice") == ["L-2"]
+
+
+def test_the_bound_drops_expired_then_oldest():
+    index = MemorySessionIndex(max_sessions=3)
+    past = datetime.now(timezone.utc) - timedelta(seconds=1)
+    index.add(_session("a", expires_at=past))
+    index.add(_session("b"))
+    index.add(_session("c"))
+    index.add(_session("d"))
+    assert not _has(index, "a") and _has(index, "b")
+    index.add(_session("e"))
+    assert not _has(index, "b") and {"c", "d", "e"} == {x for x in "cde" if _has(index, x)}
+
+
+# -- two processes over one store, Shared Signals ---------------------------------------------
+
+
+def _shared():
+    store = MemoryRecordStore()
+    return store, MemorySessionIndex(store=store, cache_key_provider=_static()), MemorySessionIndex(store=store, cache_key_provider=_static())
+
+
+def _seed(index):
+    index.add(_session("alice-1", "alice", "IDP-A1"))
+    index.add(_session("alice-2", "alice", "IDP-A2"))
+    index.add(_session("bob-1", "bob", "IDP-B1"))
+
+
+def _left(index):
+    return {sid for sid in ("alice-1", "alice-2", "bob-1") if _has(index, sid)}
+
+
+@pytest.fixture()
+def receiver_over_shared_store():
+    server, stub = start_transmitter()
+    _store, here, there = _shared()
+    ended = []
+    receiver = SignalsReceiver(stub.base, lambda ids, event: ended.append(sorted(ids)), session_index=here,
+                               headers=lambda request: {"authorization": "GNAP app-token"},
+                               poll_interval_ms=60_000, log=_Quiet())
+    receiver.start()
+    receiver.stop()
+    yield stub, receiver, there, ended
+    server.shutdown()
+
+
+def _alice(stub):
+    return {"format": "iss_sub", "iss": stub.base, "sub": "urn:uuid:alice"}
+
+
+def test_session_revoked_naming_a_session_removes_it_for_every_process(receiver_over_shared_store):
+    stub, receiver, there, ended = receiver_over_shared_store
+    _seed(there)  # signed in on the other process
+    deliver(stub, getattr(EVENT, "session_revoked"), {"format": "complex", "user": _alice(stub), "session": {"format": "opaque", "id": "IDP-A1"}})
+    receiver.poll_once()
+    assert ended == [["alice-1"]] and _left(there) == {"alice-2", "bob-1"}
+
+
+@pytest.mark.parametrize("event", ["session_revoked", "sessions_revoked", "account_disabled", "account_purged",
+                                   "credential_compromise", "identifier_changed"])
+def test_each_ending_event_removes_all_of_the_person_s_sessions_and_nothing_else(receiver_over_shared_store, event):
+    stub, receiver, there, ended = receiver_over_shared_store
+    _seed(there)
+    deliver(stub, getattr(EVENT, event), _alice(stub))
+    receiver.poll_once()
+    assert ended == [["alice-1", "alice-2"]] and _left(there) == {"bob-1"}
+
+
+@pytest.mark.parametrize("event", ["credential_change", "token_claims_change", "account_enabled", "assurance_level_change"])
+def test_events_that_do_not_end_sessions_leave_every_entry(receiver_over_shared_store, event):
+    stub, receiver, there, ended = receiver_over_shared_store
+    _seed(there)
+    deliver(stub, getattr(EVENT, event), _alice(stub))
+    receiver.poll_once()
+    assert ended == [] and _left(there) == {"alice-1", "alice-2", "bob-1"}
+
+
+def test_an_email_subject_ends_that_email_s_sessions(receiver_over_shared_store):
+    stub, receiver, there, ended = receiver_over_shared_store
+    _seed(there)
+    deliver(stub, getattr(EVENT, "account_disabled"), {"format": "email", "email": "BOB@example.com"})
+    receiver.poll_once()
+    assert ended == [["bob-1"]] and _left(there) == {"alice-1", "alice-2"}
+
+
+def test_two_indexes_over_one_store_under_barrier_started_writers():
+    _store, one, two = _shared()
+    indexes = [one, two]
+    for round_number in range(20):
+        barrier = threading.Barrier(16)
+        errors = []
+
+        def run(thread):
+            barrier.wait()
+            try:
+                index = indexes[thread % 2]
+                local_id = f"L-{thread % 4}"
+                if thread % 3 == 0:
+                    index.remove(local_id)
+                else:
+                    index.add(_session(local_id, sid=f"IDP-{thread % 4}"))
+                    _has(index, local_id)
+            except Exception as err:  # noqa: BLE001
+                errors.append(err)
+
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(16)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert errors == []
+        live = {f"L-{n}" for n in range(4) if _has(one, f"L-{n}")}
+        assert set(two.by_person("urn:uuid:alice")) == live, f"round {round_number}"
+
+
+def test_a_removal_racing_a_tracking_never_leaves_a_session_unlisted():
+    _store, one, two = _shared()
+    for round_number in range(200):
+        barrier = threading.Barrier(2)
+
+        def add():
+            barrier.wait()
+            one.add(_session("L-x"))
+
+        def remove():
+            barrier.wait()
+            two.remove("L-x")
+
+        threads = [threading.Thread(target=add), threading.Thread(target=remove)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        if _has(one, "L-x"):
+            assert two.by_person("urn:uuid:alice") == ["L-x"], f"round {round_number}"
+        one.remove("L-x")
+
+
+# -- the client: single-flight rotation, the revoked register, redaction -----------------------
+
+
+@pytest.fixture()
+def gnap():
+    server, state = start_server("")
+    yield _client(state, "httpsig")
+    server.shutdown()
+
+
+def _grant(token="AT-1", manage="MT-1"):
+    return Grant(token, False, ["read"], 600, None, Continuation("https://as.example/manage/1", manage),
+                 Continuation("https://as.example/continue/1", "CT-1"), None, None, "1")
+
+
+def test_concurrent_rotations_of_one_grant_send_one(gnap):
+    calls = []
+    lock = threading.Lock()
+
+    def slow(grant):
+        with lock:
+            calls.append(grant.manage.access_token)
+        threading.Event().wait(0.05)
+        return _grant(token="AT-2", manage="MT-2")
+
+    gnap._rotate = slow
+    for round_number in range(10):
+        calls.clear()
+        old = _grant(manage=f"MT-{round_number}-old")
+        barrier = threading.Barrier(12)
+        out = []
+
+        def use():
+            barrier.wait()
+            out.append(gnap.rotate(old).access_token)
+
+        threads = [threading.Thread(target=use) for _ in range(12)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        assert calls == [f"MT-{round_number}-old"], f"round {round_number}"
+        assert out == ["AT-2"] * 12
+    # Another grant rotates on its own.
+    gnap.rotate(_grant(manage="MT-other"))
+    assert calls[-1] == "MT-other"
+
+
+def test_a_failed_rotation_is_tried_again_by_the_next_caller(gnap):
+    attempts = []
+
+    def flaky(grant):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("the server did not answer")
+        return _grant(token="AT-3")
+
+    gnap._rotate = flaky
+    with pytest.raises(RuntimeError):
+        gnap.rotate(_grant(manage="MT-flaky"))
+    assert gnap.rotate(_grant(manage="MT-flaky")).access_token == "AT-3"
+
+
+def test_the_revoked_register_holds_a_hash_of_the_uri(gnap):
+    gnap.remember_revoked("https://as.example/continue/secret-grant-id")
+    assert all("secret-grant-id" not in item for item in gnap._revoked)
+    gnap.decide = lambda person, access: "asked"
+    grant = _grant()
+    grant.subject = object()
+    assert gnap.decide_grant(grant, {"action": "read"}) == "asked"
+    grant.continuation = Continuation("https://as.example/continue/secret-grant-id", "CT")
+    assert gnap.decide_grant(grant, {"action": "read"}) != "asked", "a revoked grant is denied without asking"
+
+
+def test_grants_continuations_and_the_configuration_print_no_token_or_key(gnap):
+    grant = _grant()
+    pending = PendingGrant(id="n1", continuation=Continuation("https://as.example/c", "CT-9"))
+    text = " ".join([repr(grant), str(grant), repr(grant.manage), repr(pending), repr(gnap.config), str(gnap.config)])
+    for secret in ("AT-1", "MT-1", "CT-1", "CT-9", "PRIVATE KEY"):
+        assert secret not in text
+    assert "<redacted>" in repr(grant)
+
+
+# -- redaction and the hardening helper -------------------------------------------------------
+
+
+def test_keys_and_entries_never_appear_in_repr_or_str():
+    provider = _static()
+    index = MemorySessionIndex(store=MemoryRecordStore(), cache_key_provider=provider)
+    index.add(_session("L-1"))
+    text = " ".join([repr(provider), str(provider), repr(RandomCacheKeyProvider()), repr(index), str(index.cache.store)])
+    for secret in (KEY_1.hex(), _b64(KEY_1), _b64(INDEX), "L-1", "alice"):
+        assert secret not in text
+    shown = redact({"private_key_pem": "-----BEGIN PRIVATE KEY-----x", "key": object(), "application": "app"})
+    assert shown == {"private_key_pem": "<redacted>", "key": "<redacted>", "application": "app"}
+
+
+def test_the_aad_label_is_the_shared_one():
+    assert AAD_LABEL == "iya-token-cache/v1"
+
+
+def test_harden_process_is_opt_in_and_runs_in_a_child():
+    assert callable(harden_process)
+    code = "import json; from gnap_caep_risc.token_cache import harden_process; print(json.dumps(harden_process()))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=dict(os.environ))
+    assert out.returncode == 0, out.stderr
+    if sys.platform.startswith("linux"):
+        assert json.loads(out.stdout.strip().splitlines()[-1])["rlimit_core"] is True

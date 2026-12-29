@@ -43,11 +43,16 @@ RISC_EVENTS = [value for name, value in vars(Event).items() if not name.startswi
 DEFAULT_EVENTS_REQUESTED = [
     Event.session_revoked, Event.credential_change, Event.assurance_level_change, Event.token_claims_change,
     Event.account_disabled, Event.account_enabled, Event.account_purged, Event.credential_compromise,
-    Event.sessions_revoked, Event.account_credential_change_required,
+    Event.sessions_revoked, Event.account_credential_change_required, Event.identifier_changed,
 ]
 
+# The events that end the person's sessions: the receiver calls on_end_sessions and removes them
+# from the session index, through its store, so every process sharing it sees the removal.
+# identifier-changed ends them because they are indexed under the identifier that changed.
+# credential-change and token-claims-change do not end a session, as before.
 DEFAULT_ENDING_EVENTS = [
     Event.session_revoked, Event.account_disabled, Event.account_purged, Event.credential_compromise, Event.sessions_revoked,
+    Event.identifier_changed,
 ]
 
 

@@ -14,10 +14,24 @@ from .ssf.jws import verify_compact_jws
 from .ssf.receiver import SignalEvent, SignalsReceiver
 from .ssf.session import MemorySessionIndex, TrackedSession, tracked_from_person
 from .subject import person_from
+from .token_cache import (
+    CacheKeyProvider,
+    CallbackCacheKeyProvider,
+    MemoryRecordStore,
+    RandomCacheKeyProvider,
+    StaticCacheKeyProvider,
+    harden_process,
+)
 from .x509gen import create_self_signed_key_pair
 
 __all__ = [
     "CAEP_EVENTS",
+    "CacheKeyProvider",
+    "CallbackCacheKeyProvider",
+    "MemoryRecordStore",
+    "RandomCacheKeyProvider",
+    "StaticCacheKeyProvider",
+    "harden_process",
     "DEFAULT_ENDING_EVENTS",
     "DEFAULT_EVENTS_REQUESTED",
     "EVENT",

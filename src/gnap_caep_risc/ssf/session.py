@@ -3,8 +3,14 @@
 
 """Which local sessions belong to which person and which provider session."""
 
+import logging
 import threading
-import time
+
+from ..token_cache import MemoryRecordStore, RandomCacheKeyProvider, SealedCache
+
+
+NAMESPACE = "gnap-caep-risc/sessions"
+_log = logging.getLogger("gnap_caep_risc")
 
 
 class TrackedSession:
@@ -14,6 +20,11 @@ class TrackedSession:
         self.email = email
         self.idp_session = idp_session
         self.expires_at = expires_at
+
+    def __repr__(self):
+        return f"TrackedSession(local_id={self.local_id!r}, idp_session={'<set>' if self.idp_session else None})"
+
+    __str__ = __repr__
 
 
 def _epoch(value):
@@ -25,95 +36,122 @@ def _epoch(value):
     return value
 
 
-class MemorySessionIndex:
-    """One process's memory, bounded: expired sessions go first, then the oldest.
+def _names(entry):
+    return [("sub", entry.get("person")), ("email", entry.get("email")), ("sid", entry.get("idp_session"))]
 
-    Thread-safe: the receiver's poll thread looks sessions up while request
-    threads add and remove them, and a lookup also drops expired entries, so
-    every method holds one lock. A replacement index must be thread-safe too.
+
+def _tracked(entry):
+    return TrackedSession(entry.get("local_id"), entry.get("person"), entry.get("email"), entry.get("idp_session"),
+                          entry.get("expires_at"))
+
+
+class MemorySessionIndex:
+    """The application's sessions by person, email and provider session.
+
+    Each session is a sealed entry (AES-256-GCM) under an HMAC of its local id, in a store of
+    records, with secondary indexes by HMAC of the person, the email and the provider session
+    (see token_cache.py and docs/session-state.md). By default the store is this process's memory
+    and the key is random, made when the index is built.
+
+    store: a record store (get/set/delete, optionally compare_and_set, and slots() for
+    snapshot()) that several processes share, so a Shared Signals event received by one removes
+    the session for all; give it a cache_key_provider, or its entries stay unencrypted (one
+    warning). idle_timeout_ms (default 24 h) and absolute_lifetime_ms (default 30 days) are
+    checked at every read, beside the session's own expires_at; 0 turns one off. get() is a use.
+    max_sessions bounds the built-in store at the insert: expired sessions go first, then the
+    oldest.
+
+    Thread-safe: every write is a compare-and-set.
     """
 
-    def __init__(self, max_sessions=100_000):
-        self._sessions = {}
+    def __init__(self, max_sessions=100_000, store=None, cache_key_provider=None, idle_timeout_ms=None,
+                 absolute_lifetime_ms=None, namespace=NAMESPACE, clock=None):
+        if store is None:
+            store = MemoryRecordStore()
+        if cache_key_provider is None and isinstance(store, MemoryRecordStore):
+            cache_key_provider = RandomCacheKeyProvider()
+        elif cache_key_provider is None:
+            _log.warning("gnap_caep_risc: the session index store you supplied keeps sessions unencrypted; "
+                         "pass cache_key_provider= to seal them")
+        self._cache = SealedCache(store, key_provider=cache_key_provider, namespace=namespace,
+                                  idle_timeout_ms=idle_timeout_ms, absolute_lifetime_ms=absolute_lifetime_ms,
+                                  index=_names, clock=clock)
         self._max = max_sessions
-        self._lock = threading.RLock()
+        self._bound = threading.Lock()
+
+    def __repr__(self):
+        return f"MemorySessionIndex({self._cache!r})"
+
+    __str__ = __repr__
+
+    @property
+    def cache(self):
+        return self._cache
 
     def add(self, session: TrackedSession):
-        with self._lock:
-            self._add(session)
+        expires = _epoch(session.expires_at)
+        entry = {
+            "local_id": session.local_id, "person": session.person,
+            "email": session.email.lower() if isinstance(session.email, str) else session.email,
+            "idp_session": session.idp_session, "expires_at": expires,
+        }
+        with self._bound:
+            self._make_room(session.local_id)
+            self._cache.set(session.local_id, entry, expires_at=None if expires is None else expires / 1000)
 
-    def _add(self, session: TrackedSession):
-        if len(self._sessions) >= self._max and session.local_id not in self._sessions:
-            now = time.time() * 1000
-            for key, value in list(self._sessions.items()):
-                if value.expires_at is not None and value.expires_at <= now:
-                    del self._sessions[key]
-            while len(self._sessions) >= self._max:
-                oldest = next(iter(self._sessions), None)
-                if oldest is None:
-                    break
-                del self._sessions[oldest]
-        self._sessions[session.local_id] = TrackedSession(
-            session.local_id, session.person,
-            session.email.lower() if isinstance(session.email, str) else session.email,
-            session.idp_session, _epoch(session.expires_at),
-        )
+    def _make_room(self, local_id):
+        store = self._cache.store
+        if not isinstance(store, MemoryRecordStore) or len(self._cache) < self._max:
+            return
+        if self._cache.read(local_id, touch=False)[0] is not None:
+            return
+        for slot in self._entry_slots():
+            self._cache._checked(slot, touch=False)
+        while len(self._cache) >= self._max:
+            oldest = None
+            for slot in self._entry_slots():
+                body, _version = self._cache._read_slot(slot)
+                if body is not None and (oldest is None or body["created_at"] < oldest[0]):
+                    oldest = (body["created_at"], slot)
+            if oldest is None:
+                break
+            self._cache.delete_slot(oldest[1])
+
+    def _entry_slots(self):
+        lister = getattr(self._cache.store, "slots", None)
+        if not callable(lister):
+            return []
+        return [slot for slot in lister() if not slot.startswith("i.")]
 
     def remove(self, local_id):
-        with self._lock:
-            self._sessions.pop(local_id, None)
+        self._cache.delete(local_id)
 
     def get(self, local_id):
-        with self._lock:
-            return self._get(local_id)
-
-    def _get(self, local_id):
-        session = self._sessions.get(local_id)
-        if session is None:
-            return None
-        if session.expires_at is not None and session.expires_at <= time.time() * 1000:
-            del self._sessions[local_id]
-            return None
-        return session
+        entry = self._cache.get(local_id)
+        return None if entry is None else _tracked(entry)
 
     def snapshot(self):
-        with self._lock:
-            return self._snapshot()
-
-    def _snapshot(self):
-        now = time.time() * 1000
+        """Every live session. Needs a store that can list its slots (the built-in one can)."""
         out = []
-        for key, value in list(self._sessions.items()):
-            if value.expires_at is not None and value.expires_at <= now:
-                del self._sessions[key]
-                continue
-            out.append(value)
+        for slot in self._entry_slots():
+            entry, _version = self._cache._checked(slot, touch=False)
+            if entry is not None:
+                out.append(_tracked(entry))
         return out
 
-    def _find(self, match):
-        with self._lock:
-            return self._find_held(match)
-
-    def _find_held(self, match):
-        now = time.time() * 1000
-        out = []
-        for key, value in list(self._sessions.items()):
-            if value.expires_at is not None and value.expires_at <= now:
-                del self._sessions[key]
-                continue
-            if match(value):
-                out.append(key)
-        return out
+    def _find(self, kind, value):
+        if not value:
+            return []
+        return [entry["local_id"] for entry in self._cache.entries_by(kind, value) if entry.get("local_id")]
 
     def by_person(self, person):
-        return self._find(lambda session: session.person == person)
+        return self._find("sub", person)
 
     def by_email(self, email):
-        wanted = email.lower()
-        return self._find(lambda session: session.email == wanted)
+        return self._find("email", email.lower() if isinstance(email, str) else email)
 
     def by_idp_session(self, idp_session):
-        return self._find(lambda session: session.idp_session == idp_session)
+        return self._find("sid", idp_session)
 
 
 def tracked_from_person(local_id, person, expires_at=None) -> TrackedSession:
