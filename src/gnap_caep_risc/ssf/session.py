@@ -6,7 +6,7 @@
 import logging
 import threading
 
-from ..token_cache import MemoryRecordStore, RandomCacheKeyProvider, SealedCache
+from ..token_cache import MemoryRecordStore, SealedCache, slot_key, warn_once
 
 
 NAMESPACE = "gnap-caep-risc/sessions"
@@ -22,7 +22,9 @@ class TrackedSession:
         self.expires_at = expires_at
 
     def __repr__(self):
-        return f"TrackedSession(local_id={self.local_id!r}, idp_session={'<set>' if self.idp_session else None})"
+        # The local id is the application's session handle: only a short hash of it is shown.
+        shown = None if self.local_id is None else slot_key(None, self.local_id)[:12]
+        return f"TrackedSession(local_id=<sha256:{shown}>, idp_session={'<set>' if self.idp_session else None})"
 
     __str__ = __repr__
 
@@ -56,12 +58,15 @@ class MemorySessionIndex:
     store: a record store (get/set/delete, optionally compare_and_set, and slots() for
     snapshot()) that several processes share, so a Shared Signals event received by one removes
     the session for all; give it a cache_key_provider, or its entries stay unencrypted (one
-    warning). absolute_lifetime_ms (default 30 days) and idle_timeout_ms (default 0: off) are
+    warning per process). Indexes built over the same MemoryRecordStore object share its random
+    key, so they open each other's entries. absolute_lifetime_ms (default 30 days) and idle_timeout_ms (default 0: off) are
     checked at every read, beside the session's own expires_at; 0 turns one off. The idle
     timeout is off by default because the receiver's lookups are not a use: an entry the
     application never reads would otherwise expire, and a later revocation could not find it. get() is a use.
-    max_sessions bounds the built-in store at the insert: expired sessions go first, then the
-    oldest.
+    The absolute lifetime also ends the entry of a session that has no end of its own (no
+    expires_at): after 30 days it is dropped, and a later event no longer finds it.
+    max_sessions bounds the built-in store at the insert: the oldest entry goes, found in
+    constant time from the store's creation order (nothing is decrypted to find it).
 
     Thread-safe: every write is a compare-and-set.
     """
@@ -71,9 +76,10 @@ class MemorySessionIndex:
         if store is None:
             store = MemoryRecordStore()
         if cache_key_provider is None and isinstance(store, MemoryRecordStore):
-            cache_key_provider = RandomCacheKeyProvider()
+            cache_key_provider = store.key_provider()
         elif cache_key_provider is None:
-            _log.warning("gnap_caep_risc: the session index store you supplied keeps sessions unencrypted; "
+            warn_once(_log, "gnap_caep_risc.session_index.unencrypted",
+                         "gnap_caep_risc: the session index store you supplied keeps sessions unencrypted; "
                          "pass cache_key_provider= to seal them")
         self._cache = SealedCache(store, key_provider=cache_key_provider, namespace=namespace,
                                   idle_timeout_ms=0 if idle_timeout_ms is None else idle_timeout_ms,
@@ -106,19 +112,14 @@ class MemorySessionIndex:
         store = self._cache.store
         if not isinstance(store, MemoryRecordStore) or len(self._cache) < self._max:
             return
-        if self._cache.read(local_id, touch=False)[0] is not None:
-            return
-        for slot in self._entry_slots():
-            self._cache._checked(slot, touch=False)
-        while len(self._cache) >= self._max:
-            oldest = None
-            for slot in self._entry_slots():
-                body, _version = self._cache._read_slot(slot)
-                if body is not None and (oldest is None or body["created_at"] < oldest[0]):
-                    oldest = (body["created_at"], slot)
+        if store.get(self._cache.slot(local_id)) is not None:
+            return  # a replacement takes no more room
+        while len(self._cache) >= self._max:  # constant work per insert, by creation order
+            oldest = store.oldest_entry()
             if oldest is None:
                 break
-            self._cache.delete_slot(oldest[1])
+            if not self._cache.delete_slot(oldest):
+                store.delete(oldest)  # already gone or unreadable: make sure it leaves the order
 
     def _entry_slots(self):
         lister = getattr(self._cache.store, "slots", None)

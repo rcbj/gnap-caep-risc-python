@@ -43,22 +43,23 @@ RISC_EVENTS = [value for name, value in vars(Event).items() if not name.startswi
 DEFAULT_EVENTS_REQUESTED = [
     Event.session_revoked, Event.credential_change, Event.assurance_level_change, Event.token_claims_change,
     Event.account_disabled, Event.account_enabled, Event.account_purged, Event.credential_compromise,
-    Event.sessions_revoked, Event.account_credential_change_required, Event.identifier_changed,
+    Event.sessions_revoked, Event.account_credential_change_required,
 ]
 
 # The events that end the person's sessions: the receiver calls on_end_sessions and removes them
 # from the session index, through its store, so every process sharing it sees the removal.
-# identifier-changed ends them because they are indexed under the identifier that changed.
-# credential-change and token-claims-change do not end a session, as before.
+# credential-change, token-claims-change and identifier-changed do not end a session, as in
+# earlier releases. Each is still handled when it is delivered.
 DEFAULT_ENDING_EVENTS = [
     Event.session_revoked, Event.account_disabled, Event.account_purged, Event.credential_compromise, Event.sessions_revoked,
-    Event.identifier_changed,
 ]
 
 
-# The opt-in to end sessions on a credential or claims change as well:
-# SignalsReceiver(..., end_on=[*DEFAULT_ENDING_EVENTS, *CREDENTIAL_ENDING_EVENTS]).
-CREDENTIAL_ENDING_EVENTS = [Event.credential_change, Event.token_claims_change]
+# The opt-in to end sessions on a credential, claims or identifier change as well:
+# SignalsReceiver(..., end_on=[*DEFAULT_ENDING_EVENTS, *OPTIONAL_ENDING_EVENTS],
+#     events_requested=[*DEFAULT_EVENTS_REQUESTED, Event.identifier_changed]).
+# identifier-changed is not requested by default, so it must be requested to be delivered.
+OPTIONAL_ENDING_EVENTS = [Event.credential_change, Event.token_claims_change, Event.identifier_changed]
 
 
 def _simple(identifier, issuer):

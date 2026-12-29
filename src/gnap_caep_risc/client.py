@@ -299,9 +299,7 @@ class GnapClient:
         key = slot_key(None, f"{grant.manage.uri}\0{grant.manage.access_token}")
         now = time.time()
         with self._rotations_lock:
-            for old, flight in list(self._rotations.items()):
-                if flight["done"].is_set() and now - flight["at"] > ROTATION_KEPT_SEC:
-                    del self._rotations[old]
+            self._prune_rotations_locked(now)
             flight = self._rotations.get(key)
             leader = flight is None or (flight["done"].is_set() and "error" in flight)
             if leader:
@@ -321,6 +319,22 @@ class GnapClient:
         finally:
             flight["at"] = time.time()
             flight["done"].set()
+
+    def _prune_rotations(self, now=None):
+        """Drops finished rotations kept longer than ROTATION_KEPT_SEC, with the tokens they hold.
+
+        Called from rotate(), ensure_fresh() and decide_grant(), so a result is not kept past its
+        time just because no further rotation happens.
+        """
+        if not self._rotations:  # read without the lock: a hint only, the prune itself is locked
+            return
+        with self._rotations_lock:
+            self._prune_rotations_locked(time.time() if now is None else now)
+
+    def _prune_rotations_locked(self, now):
+        for old, flight in list(self._rotations.items()):
+            if flight["done"].is_set() and now - flight["at"] > ROTATION_KEPT_SEC:
+                del self._rotations[old]
 
     def _rotate(self, grant):
         self._check_same_origin(grant.manage.uri, "manage.uri")
@@ -359,6 +373,7 @@ class GnapClient:
     def decide_grant(self, grant, access):
         """``decide`` for a grant's subject. An ended grant is denied without asking."""
         from .pep import deny
+        self._prune_rotations()
         if grant is None or getattr(grant, "subject", None) is None:
             return deny("the grant names no subject")
         continuation = getattr(grant, "continuation", None)
@@ -394,6 +409,7 @@ class GnapClient:
             raise GnapError("config", _detail(err) or "the PEP did not start", cause=err) from err
 
     def ensure_fresh(self, grant, now=None):
+        self._prune_rotations()
         now = time.time() * 1000 if now is None else now
         if grant.expires_at is None or grant.expires_at - now > 60_000:
             return grant
