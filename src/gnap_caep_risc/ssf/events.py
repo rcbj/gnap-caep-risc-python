@@ -56,6 +56,11 @@ DEFAULT_ENDING_EVENTS = [
 ]
 
 
+# The opt-in to end sessions on a credential or claims change as well:
+# SignalsReceiver(..., end_on=[*DEFAULT_ENDING_EVENTS, *CREDENTIAL_ENDING_EVENTS]).
+CREDENTIAL_ENDING_EVENTS = [Event.credential_change, Event.token_claims_change]
+
+
 def _simple(identifier, issuer):
     if not isinstance(identifier, dict):
         return {}

@@ -9,7 +9,7 @@ from .discovery import discover_grant_server, discover_open_id, validate_grant_s
 from .errors import GnapError
 from .hashes import interaction_hash
 from .keys import load_client_key, public_key_object
-from .ssf.events import CAEP_EVENTS, DEFAULT_ENDING_EVENTS, DEFAULT_EVENTS_REQUESTED, EVENT, RISC_EVENTS, subject_of
+from .ssf.events import CAEP_EVENTS, CREDENTIAL_ENDING_EVENTS, DEFAULT_ENDING_EVENTS, DEFAULT_EVENTS_REQUESTED, EVENT, RISC_EVENTS, subject_of
 from .ssf.jws import verify_compact_jws
 from .ssf.receiver import SignalEvent, SignalsReceiver
 from .ssf.session import MemorySessionIndex, TrackedSession, tracked_from_person
@@ -32,6 +32,7 @@ __all__ = [
     "RandomCacheKeyProvider",
     "StaticCacheKeyProvider",
     "harden_process",
+    "CREDENTIAL_ENDING_EVENTS",
     "DEFAULT_ENDING_EVENTS",
     "DEFAULT_EVENTS_REQUESTED",
     "EVENT",

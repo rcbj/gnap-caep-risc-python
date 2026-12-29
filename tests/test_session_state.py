@@ -22,7 +22,7 @@ def _has(index, local_id):
 
 import pytest
 
-from gnap_caep_risc import EVENT, MemorySessionIndex, SignalsReceiver
+from gnap_caep_risc import CREDENTIAL_ENDING_EVENTS, DEFAULT_ENDING_EVENTS, EVENT, MemorySessionIndex, SignalsReceiver
 from gnap_caep_risc.client import Continuation, Grant, PendingGrant
 from gnap_caep_risc.ssf.session import TrackedSession
 from gnap_caep_risc.token_cache import (
@@ -455,3 +455,33 @@ def test_harden_process_is_opt_in_and_runs_in_a_child():
     assert out.returncode == 0, out.stderr
     if sys.platform.startswith("linux"):
         assert json.loads(out.stdout.strip().splitlines()[-1])["rlimit_core"] is True
+
+
+def test_the_idle_timeout_is_off_by_default_so_a_revocation_finds_an_unread_session():
+    clock = _Clock()
+    index = MemorySessionIndex(store=MemoryRecordStore(), cache_key_provider=_static(), clock=clock)
+    index.add(_session("L-1"))
+    clock.now += 2 * 86_400  # never read by the application for two days
+    assert index.by_person("urn:uuid:alice") == ["L-1"]
+    clock.now += 29 * 86_400  # the absolute lifetime (30 days) still applies
+    assert index.by_person("urn:uuid:alice") == []
+
+
+@pytest.mark.parametrize("event", ["credential_change", "token_claims_change"])
+def test_ending_on_a_credential_or_claims_change_is_an_opt_in(event):
+    server, stub = start_transmitter()
+    try:
+        _store, here, there = _shared()
+        ended = []
+        receiver = SignalsReceiver(stub.base, lambda ids, event: ended.append(sorted(ids)), session_index=here,
+                               headers=lambda request: {"authorization": "GNAP app-token"},
+                               end_on=[*DEFAULT_ENDING_EVENTS, *CREDENTIAL_ENDING_EVENTS],
+                               poll_interval_ms=60_000, log=_Quiet())
+        receiver.start()
+        receiver.stop()
+        _seed(there)
+        deliver(stub, getattr(EVENT, event), _alice(stub))
+        receiver.poll_once()
+        assert ended == [["alice-1", "alice-2"]] and _left(there) == {"bob-1"}
+    finally:
+        server.shutdown()

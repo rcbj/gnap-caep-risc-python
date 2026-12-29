@@ -56,8 +56,10 @@ class MemorySessionIndex:
     store: a record store (get/set/delete, optionally compare_and_set, and slots() for
     snapshot()) that several processes share, so a Shared Signals event received by one removes
     the session for all; give it a cache_key_provider, or its entries stay unencrypted (one
-    warning). idle_timeout_ms (default 24 h) and absolute_lifetime_ms (default 30 days) are
-    checked at every read, beside the session's own expires_at; 0 turns one off. get() is a use.
+    warning). absolute_lifetime_ms (default 30 days) and idle_timeout_ms (default 0: off) are
+    checked at every read, beside the session's own expires_at; 0 turns one off. The idle
+    timeout is off by default because the receiver's lookups are not a use: an entry the
+    application never reads would otherwise expire, and a later revocation could not find it. get() is a use.
     max_sessions bounds the built-in store at the insert: expired sessions go first, then the
     oldest.
 
@@ -74,7 +76,8 @@ class MemorySessionIndex:
             _log.warning("gnap_caep_risc: the session index store you supplied keeps sessions unencrypted; "
                          "pass cache_key_provider= to seal them")
         self._cache = SealedCache(store, key_provider=cache_key_provider, namespace=namespace,
-                                  idle_timeout_ms=idle_timeout_ms, absolute_lifetime_ms=absolute_lifetime_ms,
+                                  idle_timeout_ms=0 if idle_timeout_ms is None else idle_timeout_ms,
+                                  absolute_lifetime_ms=absolute_lifetime_ms,
                                   index=_names, clock=clock)
         self._max = max_sessions
         self._bound = threading.Lock()
