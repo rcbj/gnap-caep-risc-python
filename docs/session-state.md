@@ -86,6 +86,17 @@ The receiver ends the sessions the event names and removes them from the index, 
 | RISC `sessions-revoked`, `account-disabled`, `account-purged`, `credential-compromise` | every session of the person (as before) |
 | CAEP `credential-change`, `token-claims-change`, RISC `identifier-changed` | nothing, as before: handled when delivered, but not ending a session by default, and `identifier-changed` is not requested by default, so the defaults are those of earlier releases. Opt in with `end_on=[*DEFAULT_ENDING_EVENTS, *OPTIONAL_ENDING_EVENTS]`, and add `EVENT.identifier_changed` to `events_requested` |
 
+
+## Rolling key rotation, contention, and upgrades
+
+- **An index record under a key this process does not hold** raises `KeyUnavailableError` (from `gnap_caep_risc.token_cache`): a look-up by person, email or provider session is never read as "nobody", and a write never overwrites a listing another process made. During a key rotation give every process every key still in use (the old ones by `kid`, the new one current) before any process writes with the new key.
+- **A write that keeps losing its compare-and-set** gives up after a small bound and raises `CacheContentionError`, rather than making thousands of round trips to the store.
+- **Versions** are integers below 2^52, so they stay exact in JSON, BSON and a signed 64-bit column.
+- **An entry's listings** are written before the entry and again after it, on a new entry and on a replacement alike, so a failure part-way never leaves an entry that a revocation cannot find.
+- **A pending grant's id** is 32 random bytes of its own, safe to keep in a cookie or a URL. The interaction nonces stay inside the client, keyed by that id, and are in no attribute, `vars()`, pickle or `repr` of the `PendingGrant`. `pending.client_nonce` and `pending.server_nonce` are deprecated and always `None`.
+- **Stopping a subscription** after the last of a person's sessions ends asks the index by person (or email), not for every session.
+- **An account-wide event naming one session** (a complex subject with `user` and `session`) ends every session of the user; only CAEP `session-revoked` is narrowed to the session it names.
+
 ## Redaction
 
 `Grant`, `Continuation` and `PendingGrant` print no access, manage or continuation token; `TrackedSession` prints only its local id. The resolved configuration's `repr` replaces the client key and every secret; key providers, the index and its store print no key and no entry. No log line or error message carries a token or a key.

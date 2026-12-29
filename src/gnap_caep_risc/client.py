@@ -68,8 +68,22 @@ class Grant:
 
 
 class PendingGrant:
+    """A grant in progress. The application keeps its id (in a cookie or a URL) and hands it to
+    finish_redirect. The interaction nonces stay in the client, keyed by the id: they are no
+    attribute of this object, so vars(), a pickle or a repr of it never carries them."""
+
     def __init__(self, **fields):
         self.__dict__.update(fields)
+
+    @property
+    def client_nonce(self):
+        """Deprecated: always None. The nonce stays inside the client."""
+        return None
+
+    @property
+    def server_nonce(self):
+        """Deprecated: always None. The nonce stays inside the client."""
+        return None
 
     def __repr__(self):
         return f"PendingGrant(id={getattr(self, 'id', None)!r}, continuation={getattr(self, 'continuation', None)!r})"
@@ -145,6 +159,7 @@ class GnapClient:
         # finish iterating.
         self._lock = threading.Lock()
         self._pending = {}
+        self._nonces = {}  # pending id -> (client nonce, server nonce); changed under self._lock
         self._used = {}
         self._revoked = deque()
         self._revoked_lock = threading.Lock()
@@ -455,8 +470,6 @@ class GnapClient:
         # own: the client nonce is an input of the interaction-finish hash and never leaves here.
         pending = PendingGrant(
             id=b64url(os.urandom(32)),
-            _client_nonce=client_nonce,
-            server_nonce=finish,
             hash_method="sha-256",
             continuation=cont,
             continue_not_before=time.time() * 1000 + (cont.wait or 0) * 1000,
@@ -472,6 +485,7 @@ class GnapClient:
         with self._lock:
             self._sweep()
             self._pending[pending.id] = pending
+            self._nonces[pending.id] = (client_nonce, finish)
         return pending
 
     def _match(self, digest, interact_ref, allowed_ids=None):
@@ -487,13 +501,14 @@ class GnapClient:
         for pending in self._pending.values():
             if allowed_ids is not None and pending.id not in allowed_ids:
                 continue
-            expected = interaction_hash(pending._client_nonce, pending.server_nonce, interact_ref, pending.grant_endpoint)
+            client_nonce, server_nonce = self._nonces[pending.id]
+            expected = interaction_hash(client_nonce, server_nonce, interact_ref, pending.grant_endpoint)
             if not hash_equal(digest, expected):
                 continue
             if time.time() * 1000 - pending.created_at > self.config.transaction_ttl_sec * 1000:
-                self._pending.pop(pending.id, None)
+                self._drop_pending(pending.id)
                 raise GnapError("validation", "the approval took too long; start again", context=getattr(pending, "context", None))
-            self._pending.pop(pending.id, None)
+            self._drop_pending(pending.id)
             self._used[digest] = None
             if len(self._used) > 1000:
                 self._used.pop(next(iter(self._used)))
@@ -692,14 +707,19 @@ class GnapClient:
         self._jwks = parsed["keys"]
         return self._jwks
 
+    def _drop_pending(self, identifier):
+        """Forgets a grant in progress and its nonces. The caller holds self._lock."""
+        self._pending.pop(identifier, None)
+        self._nonces.pop(identifier, None)
+
     def _sweep(self):
         """Drops expired grants in progress. The caller holds self._lock."""
         cutoff = time.time() * 1000 - self.config.transaction_ttl_sec * 1000
         for identifier, pending in list(self._pending.items()):
             if pending.created_at < cutoff:
-                del self._pending[identifier]
+                self._drop_pending(identifier)
         while len(self._pending) > 1000:
             oldest = next(iter(self._pending), None)
             if oldest is None:
                 break
-            del self._pending[oldest]
+            self._drop_pending(oldest)

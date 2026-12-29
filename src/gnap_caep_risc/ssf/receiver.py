@@ -390,15 +390,19 @@ class SignalsReceiver:
     def _sessions_for(self, type, subject):
         if type in (EVENT.verification, EVENT.stream_updated):
             return []
-        if subject.get("idp_session"):
-            found = self._index.by_idp_session(subject["idp_session"])
-            if found or type == EVENT.session_revoked:
-                return found
+        # Only CAEP session-revoked is narrowed to the session a complex subject names; an
+        # account-wide event (account-disabled, credential-compromise, ...) ends every session of
+        # the user, and of the named session too.
+        if type == EVENT.session_revoked and subject.get("idp_session"):
+            return self._index.by_idp_session(subject["idp_session"])
+        found = []
         if subject.get("person"):
-            return self._index.by_person(subject["person"])
-        if subject.get("email"):
-            return self._index.by_email(subject["email"])
-        return []
+            found = list(self._index.by_person(subject["person"]))
+        elif subject.get("email"):
+            found = list(self._index.by_email(subject["email"]))
+        if subject.get("idp_session"):
+            found += [one for one in self._index.by_idp_session(subject["idp_session"]) if one not in found]
+        return found
 
     def verify(self, state=None):
         endpoint = (self._config or {}).get("verification_endpoint")
@@ -493,8 +497,16 @@ class SignalsReceiver:
         key = self._subject_key(subject)
         if key not in self._added:
             return
-        for other in self._index.snapshot():
-            theirs = self._subject_of_session(other)
+        # Only the sessions listed under this person (or email) are looked at, by the index's
+        # own secondary index: nothing else is decrypted, and a store that cannot list its
+        # slots still answers.
+        if subject.get("format") == "iss_sub":
+            candidates = self._index.by_person(subject.get("sub"))
+        else:
+            candidates = self._index.by_email(subject.get("email"))
+        for local_id in candidates:
+            other = self._index.get(local_id)
+            theirs = self._subject_of_session(other) if other is not None else None
             if theirs is not None and self._subject_key(theirs) == key:
                 return
         if key not in self._added:

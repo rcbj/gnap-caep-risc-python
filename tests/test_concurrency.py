@@ -85,9 +85,9 @@ def test_concurrency_a_finish_is_matched_once_while_other_grants_start(grant_ser
               "continue": {"uri": f"{grant_server.base}/continue", "wait": 0, "access_token": {"value": "c"}}}
     for round_number in range(40):
         for number in range(200):
-            gnap._remember_pending(answer, f"r{round_number}-{number}", None, None)
-        target = f"r{round_number}-199"
-        digest = finish_hash(target, "ref", f"{grant_server.base}/gnap")
+            made = gnap._remember_pending(answer, f"r{round_number}-{number}", None, None)
+        target = made.id  # the grant whose client nonce is r<round>-199
+        digest = finish_hash(f"r{round_number}-199", "ref", f"{grant_server.base}/gnap")
         stop = threading.Event()
 
         def add():
@@ -99,7 +99,7 @@ def test_concurrency_a_finish_is_matched_once_while_other_grants_start(grant_ser
         adder = threading.Thread(target=add)
         adder.start()
         try:
-            out, errors = _race(lambda index: gnap._match(digest, "ref")._client_nonce, 8)
+            out, errors = _race(lambda index: gnap._match(digest, "ref").id, 8)
         finally:
             stop.set()
             adder.join(5)
@@ -108,13 +108,14 @@ def test_concurrency_a_finish_is_matched_once_while_other_grants_start(grant_ser
         assert all(isinstance(error, GnapError) and "already used" in str(error) for error in errors), errors
         with gnap._lock:
             gnap._pending.clear()
+            gnap._nonces.clear()
 
 
 def test_concurrency_one_finish_presented_by_many_threads_continues_once(grant_server):
     gnap = _client(grant_server, "httpsig")
     for _round in range(5):
         started = gnap.request_grant()
-        digest = finish_hash(started.pending._client_nonce, "ref-x", f"{grant_server.base}/gnap")
+        digest = finish_hash(gnap._nonces[started.pending.id][0], "ref-x", f"{grant_server.base}/gnap")
         out, errors = _race(lambda index: gnap.finish_redirect({"hash": digest, "interact_ref": "ref-x"}, [started.pending.id]), 8)
         assert sum(1 for done in out if done is not None) == 1
         assert len(errors) == 7 and all(isinstance(error, GnapError) for error in errors)
@@ -126,7 +127,7 @@ def test_concurrency_several_people_sign_in_at_once_and_get_their_own_grants(gra
 
     def sign_in(index):
         started = gnap.request_grant()
-        digest = finish_hash(started.pending._client_nonce, f"as:{people[index]}", f"{grant_server.base}/gnap")
+        digest = finish_hash(gnap._nonces[started.pending.id][0], f"as:{people[index]}", f"{grant_server.base}/gnap")
         return gnap.finish_redirect({"hash": digest, "interact_ref": f"as:{people[index]}"}, [started.pending.id])
 
     out, errors = _race(sign_in, len(people))
@@ -285,6 +286,60 @@ class _SlowLookups(MemorySessionIndex):
         time.sleep(0.002)
         return found
 
+    def by_person(self, person):
+        found = super().by_person(person)
+        time.sleep(0.002)
+        return found
+
+    def by_email(self, email):
+        found = super().by_email(email)
+        time.sleep(0.002)
+        return found
+
+
+class _NoSlotsStore:
+    """An application store that cannot list its slots, so snapshot() sees nothing."""
+
+    def __init__(self):
+        self.rows = {}
+        self.lock = threading.Lock()
+
+    def get(self, slot):
+        with self.lock:
+            return self.rows.get(slot)
+
+    def set(self, slot, record):
+        with self.lock:
+            self.rows[slot] = dict(record)
+
+    def delete(self, slot):
+        with self.lock:
+            self.rows.pop(slot, None)
+
+
+def test_untracking_asks_the_index_about_the_person_and_not_for_every_session():
+    from gnap_caep_risc.token_cache import StaticCacheKeyProvider
+
+    server, base, calls, lock = _subject_transmitter()
+    try:
+        index = MemorySessionIndex(store=_NoSlotsStore(),
+                                   cache_key_provider=StaticCacheKeyProvider({"k": bytes(32)}, "k", bytes(range(32))))
+        receiver = SignalsReceiver(base, lambda ids, event: None, headers=lambda request: {},
+                                   session_index=index, poll_interval_ms=60_000, log=_Quiet())
+        receiver.start()
+        receiver.stop()
+        index.snapshot = lambda: (_ for _ in ()).throw(AssertionError("snapshot() decrypts every session"))
+        receiver.track(session("L-1", "alice", "IDP-1"))
+        receiver.track(session("L-2", "alice", "IDP-2"))
+        receiver.untrack("L-1")
+        with lock:
+            assert [kind for kind, sub in calls if sub == "urn:uuid:alice"][-1] == "add", "alice still has L-2"
+        receiver.untrack("L-2")
+        with lock:
+            assert [kind for kind, sub in calls if sub == "urn:uuid:alice"][-1] == "remove"
+    finally:
+        server.shutdown()
+
 
 def test_concurrency_tracking_and_untracking_one_person_keeps_the_subscription_right():
     server, base, calls, lock = _subject_transmitter()
@@ -417,7 +472,7 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
         pending = _cookie_of(started, demo.PENDING_COOKIE)
         pending_id = demo.unseal(pending)["ids"][0]
         with demo.client()._lock:
-            nonce = demo.client()._pending[pending_id]._client_nonce  # what the grant server was sent
+            nonce = demo.client()._nonces[pending_id][0]  # what the grant server was sent
         ref = f"as:{names[index]}"
         digest = finish_hash(nonce, ref, f"{grant_server.base}/gnap")
         conn.request("GET", f"/callback?hash={quote(digest)}&interact_ref={quote(ref)}", headers={"cookie": f"{demo.PENDING_COOKIE}={pending}"})

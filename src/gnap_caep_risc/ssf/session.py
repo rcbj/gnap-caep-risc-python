@@ -65,8 +65,8 @@ class MemorySessionIndex:
     application never reads would otherwise expire, and a later revocation could not find it. get() is a use.
     The absolute lifetime also ends the entry of a session that has no end of its own (no
     expires_at): after 30 days it is dropped, and a later event no longer finds it.
-    max_sessions bounds the built-in store at the insert: the oldest entry goes, found in
-    constant time from the store's creation order (nothing is decrypted to find it).
+    max_sessions bounds the built-in store at the insert: an ended entry goes first, then
+    the oldest, found from the store's own order of ends and of creation (nothing is decrypted).
 
     Thread-safe: every write is a compare-and-set.
     """
@@ -115,7 +115,8 @@ class MemorySessionIndex:
         if store.get(self._cache.slot(local_id)) is not None:
             return  # a replacement takes no more room
         while len(self._cache) >= self._max:  # constant work per insert, by creation order
-            oldest = store.oldest_entry()
+            # An ended entry goes first (the store orders ends in a heap), then the oldest.
+            oldest = store.expired_entry(self._cache.now()) or store.oldest_entry()
             if oldest is None:
                 break
             if not self._cache.delete_slot(oldest):
