@@ -99,7 +99,7 @@ def test_concurrency_a_finish_is_matched_once_while_other_grants_start(grant_ser
         adder = threading.Thread(target=add)
         adder.start()
         try:
-            out, errors = _race(lambda index: gnap._match(digest, "ref").id, 8)
+            out, errors = _race(lambda index: gnap._match(digest, "ref")._client_nonce, 8)
         finally:
             stop.set()
             adder.join(5)
@@ -415,7 +415,9 @@ def test_concurrency_several_people_use_the_demo_at_once_and_see_only_their_own_
         started.read()
         assert started.status == 302
         pending = _cookie_of(started, demo.PENDING_COOKIE)
-        nonce = demo.unseal(pending)["ids"][0]
+        pending_id = demo.unseal(pending)["ids"][0]
+        with demo.client()._lock:
+            nonce = demo.client()._pending[pending_id]._client_nonce  # what the grant server was sent
         ref = f"as:{names[index]}"
         digest = finish_hash(nonce, ref, f"{grant_server.base}/gnap")
         conn.request("GET", f"/callback?hash={quote(digest)}&interact_ref={quote(ref)}", headers={"cookie": f"{demo.PENDING_COOKIE}={pending}"})
