@@ -377,6 +377,40 @@ def test_refuses_front_channel_foreign_and_a_hash_that_is_not_ours(stub):
 
 
 
+def test_finishes_a_redirect_checks_the_id_token_and_rotates(stub):
+    stub.seen = []
+    stub.behavior.too_fast_sent = False
+    stub.behavior.too_fast = True
+    stub.behavior.bearer = False
+    stub.behavior.aud = "instance-1"
+    stub.behavior.sub = "user-1"
+    stub.behavior.iss_sub = None
+    gnap = _client(stub, "httpsig")
+    result, request = _started(gnap, stub)
+    digest = finish_hash(request["interact"]["finish"]["nonce"], "ref-1", f"{stub.base}/gnap")
+    done = gnap.finish_redirect({"hash": digest, "interact_ref": "ref-1"}, [result.pending.id])
+    assert done.grant.access_token == "access-1"
+    assert done.grant.bearer is False
+    assert done.grant.subject.sub == "user-1"
+    assert done.grant.subject.email == "user-1@example.com"
+    assert done.grant.subject.sid == "sess-1"
+    assert done.grant.subject.assertion_verified is True
+    assert done.grant.grant_id == "grant-9"
+    assert stub.behavior.too_fast_sent is True
+    again = gnap.request_grant()
+    assert again.pending is not None
+    second = json.loads([call["body"] for call in stub.seen if call["url"] == "/gnap" and call["method"] == "POST"][-1])
+    assert second["client"] == "instance-1"
+    rotated = gnap.rotate(done.grant)
+    assert rotated.access_token == "access-2"
+    assert rotated.subject.sub == "user-1"
+    assert rotated.continuation.uri == done.grant.continuation.uri
+    gnap.revoke(rotated)
+    assert stub.seen[-1]["method"] == "DELETE"
+    with pytest.raises(GnapError, match="already used"):
+        gnap.finish_redirect({"hash": digest, "interact_ref": "ref-1"}, [result.pending.id])
+
+
 def test_the_pending_id_is_its_own_random_value_and_the_nonce_stays_inside(stub):
     import pickle
 
@@ -387,7 +421,6 @@ def test_the_pending_id_is_its_own_random_value_and_the_nonce_stays_inside(stub)
     assert pending.id != nonce and len(b64url_decode(pending.id)) == 32
     for shown in (repr(vars(pending)), repr(pending), str(pending), repr(pickle.dumps(pending))):
         assert nonce not in shown and "server-nonce" not in shown
-    assert pending.client_nonce is None and pending.server_nonce is None  # deprecated, kept
     digest = finish_hash(nonce, "ref-id", f"{stub.base}/gnap")
     with pytest.raises(GnapError, match="this browser"):
         gnap.finish_redirect({"hash": digest, "interact_ref": "ref-id"}, [nonce])
@@ -487,3 +520,12 @@ def test_certificate_chain_puts_the_leaf_in_the_key_and_the_chain_on_tls():
         "finishUri": "http://127.0.0.1:9/callback",
     }, "."))
     assert len(re.findall("BEGIN CERTIFICATE", gnap.tls()["cert"])) == 2
+
+
+def test_the_old_nonce_properties_of_a_pending_grant_warn(stub):
+    gnap = _client(stub, "httpsig")
+    result, _request = _started(gnap, stub)
+    with pytest.warns(DeprecationWarning, match="client_nonce"):
+        assert result.pending.client_nonce is None
+    with pytest.warns(DeprecationWarning, match="server_nonce"):
+        assert result.pending.server_nonce is None

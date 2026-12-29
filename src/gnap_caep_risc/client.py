@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+import warnings
 from collections import deque
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -78,11 +79,15 @@ class PendingGrant:
     @property
     def client_nonce(self):
         """Deprecated: always None. The nonce stays inside the client."""
+        warnings.warn("PendingGrant.client_nonce is deprecated and always None: the nonce stays inside the client",
+                      DeprecationWarning, stacklevel=2)
         return None
 
     @property
     def server_nonce(self):
         """Deprecated: always None. The nonce stays inside the client."""
+        warnings.warn("PendingGrant.server_nonce is deprecated and always None: the nonce stays inside the client",
+                      DeprecationWarning, stacklevel=2)
         return None
 
     def __repr__(self):

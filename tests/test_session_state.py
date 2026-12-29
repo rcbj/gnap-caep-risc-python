@@ -723,3 +723,45 @@ def test_an_account_wide_event_naming_one_session_ends_every_session_of_the_user
     deliver(stub, getattr(EVENT, event), {"format": "complex", "user": _alice(stub), "session": {"format": "opaque", "id": "IDP-A1"}})
     receiver.poll_once()
     assert ended == [["alice-1", "alice-2"]] and _left(there) == {"bob-1"}
+
+
+# -- the third review -------------------------------------------------------------------------
+
+
+def _names_of(entry):
+    return [("sub", entry.get("p"))]
+
+
+def test_an_index_record_is_read_once_so_what_is_judged_is_what_is_used():
+    class _Counting(token_cache.MemoryRecordStore):
+        reads = {}
+
+        def get(self, slot):
+            type(self).reads[slot] = type(self).reads.get(slot, 0) + 1
+            return super().get(slot)
+
+    store = _Counting()
+    cache = token_cache.SealedCache(store, key_provider=token_cache.StaticCacheKeyProvider({"k1": KEY_1}, "k1", INDEX),
+                                    namespace="t", index=_names_of)
+    cache.set("s", {"p": "x"})
+    islot = token_cache.index_slot(cache._provider, "sub", "x")
+    _Counting.reads.clear()
+    cache.slots_for("sub", "x")
+    assert _Counting.reads.get(islot) == 1
+
+
+def test_removing_an_entry_whose_listing_is_under_an_unknown_key_succeeds():
+    store = token_cache.MemoryRecordStore()
+    old = token_cache.StaticCacheKeyProvider({"k1": KEY_1}, "k1", INDEX)
+    both = token_cache.StaticCacheKeyProvider({"k1": KEY_1, "k2": KEY_2}, "k2", INDEX)
+    new = token_cache.StaticCacheKeyProvider({"k2": KEY_2}, "k2", INDEX)
+    a = token_cache.SealedCache(store, key_provider=old, namespace="t", index=_names_of)
+    a.set("s", {"p": "x"})  # the entry and its listing under k1
+    b = token_cache.SealedCache(store, key_provider=both, namespace="t", index=_names_of)
+    _entry, version = b.read("s", touch=False)
+    assert b.replace("s", version, {"p": "x", "n": 1})  # the entry now under k2, its listing still k1
+    c = token_cache.SealedCache(store, key_provider=new, namespace="t", index=_names_of)
+    c.delete("s")  # a sign-out during the rotation
+    assert store.get(c.slot("s")) is None
+    with pytest.raises(token_cache.KeyUnavailableError):
+        c.set("t", {"p": "x"})  # an add still refuses
