@@ -12,24 +12,41 @@ checks its header, and the row's provider (jose.ALGORITHMS) verifies the signatu
 """
 
 import json
-import re
+import logging
 
 from .. import jose
 from ..errors import GnapError
-from ..codec import b64url_decode
+from ..codec import b64url_canonical
 from ..sigalgs import JWS_ALGS, jws_key, key_fits
+
+_log = logging.getLogger(__name__)
 
 ALGS = {alg: {"kty": kty} for alg, kty in JWS_ALGS.items()}
 SUPPORTED_JWS_ALGS = list(ALGS)
 
 
 def _b64(value: str, what: str) -> bytes:
-    if not re.fullmatch(r"[A-Za-z0-9_-]*", value or ""):
+    raw = b64url_canonical(value or "")
+    if raw is None:
         raise GnapError("signature", f"the JWS {what} is not base64url")
-    return b64url_decode(value)
+    return raw
 
 
 def verify_compact_jws(token: str, keys) -> dict:
+    """The verified header and payload. Every failure is a GnapError with code "signature"."""
+    try:
+        return _verify_compact_jws(token, keys)
+    except GnapError:
+        raise
+    except Exception as err:
+        _log.debug("verify_compact_jws raised: %r", err)
+        raise GnapError("signature", "the token's signature does not verify against the published keys",
+                        cause=err) from err
+
+
+def _verify_compact_jws(token: str, keys) -> dict:
+    if not isinstance(token, str):
+        raise GnapError("signature", "the token is not a compact JWS")
     parts = token.split(".")
     if len(parts) != 3 or not parts[0] or not parts[1] or not parts[2]:
         raise GnapError("signature", "the token is not a compact JWS")
@@ -64,13 +81,22 @@ def verify_compact_jws(token: str, keys) -> dict:
     _b64(sig_b, "signature")
     try:
         extracted = jose.extract(token, alg)
+    except jose.SizeRefused as err:
+        raise GnapError("signature", "the token is larger than this client accepts", cause=err) from err
     except Exception as err:
-        raise GnapError("signature", f"the token's header is not one this client accepts: {err}", cause=err) from err
+        raise GnapError("signature", "the token's header is not one this client accepts", cause=err) from err
     for jwk in candidates:
         try:
             key = jws_key(jwk, alg)
         except Exception as err:
-            raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {err}", cause=err) from err
-        if key.verify_compact(extracted):
+            # sigalgs' and jose's ValueErrors are this library's own fixed text, never joserfc's.
+            reason = str(err) if isinstance(err, ValueError) else "it cannot be imported"
+            raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {reason}", cause=err) from err
+        try:
+            verified = key.verify_compact(extracted)
+        except Exception as err:  # verify_compact never raises; nothing may escape here either
+            _log.debug("verifying with %s raised: %r", alg, err)
+            verified = False
+        if verified:
             return {"header": header, "payload": payload}
     raise GnapError("signature", "the token's signature does not verify against the published keys")

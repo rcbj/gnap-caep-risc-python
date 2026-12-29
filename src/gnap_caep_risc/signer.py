@@ -39,6 +39,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from pqcrypto.sign import slh_dsa_sha2_128s, slh_dsa_shake_128s
 
 from . import jose
+from .codec import b64url_canonical
 
 MIN_RSA_BITS = 2048
 
@@ -96,7 +97,6 @@ _ALG_OID = {alg: oid for oid, alg in _OID_ALG.items()}
 _MLDSA_OID = {"2.16.840.1.101.3.4.3.17": "ML-DSA-44", "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
               "2.16.840.1.101.3.4.3.19": "ML-DSA-87"}
 _EC_OID = {"P-256": "1.2.840.10045.3.1.7", "P-384": "1.3.132.0.34"}
-_B64URL = re.compile(r"[A-Za-z0-9_-]*")
 
 
 def b64u(raw: bytes) -> str:
@@ -104,9 +104,10 @@ def b64u(raw: bytes) -> str:
 
 
 def _b64u_decode(value, what: str) -> bytes:
-    if not isinstance(value, str) or not _B64URL.fullmatch(value):
+    raw = b64url_canonical(value)
+    if raw is None:
         raise ValueError(f"the JWK member {what} is not base64url")
-    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    return raw
 
 
 def _int(value, what: str) -> int:

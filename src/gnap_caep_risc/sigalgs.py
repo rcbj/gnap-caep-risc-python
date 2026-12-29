@@ -19,9 +19,7 @@ Nothing here raises on a bad signature: a miss is False.
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import re
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa
@@ -29,11 +27,11 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from pqcrypto.sign import slh_dsa_sha2_128s, slh_dsa_shake_128s
 
 from . import jose
+from .codec import b64url_canonical
 
 MIN_RSA_BITS = 2048
 
 _SHA = {"sha256": hashes.SHA256, "sha384": hashes.SHA384, "sha512": hashes.SHA512}
-_B64URL = re.compile(r"[A-Za-z0-9_-]*")
 
 # crv -> curve class, field octets
 _EC = {
@@ -83,9 +81,10 @@ assert {alg for alg, kty in JWS_ALGS.items() if kty == "AKP"} == set(_MLDSA) | s
 
 
 def _b64u(value) -> bytes:
-    if not isinstance(value, str) or not _B64URL.fullmatch(value):
+    raw = b64url_canonical(value)
+    if raw is None:
         raise ValueError("a key member is not base64url")
-    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    return raw
 
 
 def _uint(value) -> int:

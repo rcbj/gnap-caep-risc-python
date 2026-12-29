@@ -30,14 +30,17 @@ algorithm the wrapper chose, which is how ``none``, HMAC and every unlisted name
 
 from __future__ import annotations
 
+import logging
 from typing import NamedTuple
 
 from joserfc import jws
-from joserfc.errors import UnsupportedAlgorithmError, UnsupportedKeyAlgorithmError
+from joserfc.errors import ExceededSizeError, InvalidKeyTypeError, UnsupportedAlgorithmError
 from joserfc.jwk import ECKey, OKPKey, RSAKey
 from joserfc.jws import JWSRegistry
 from joserfc.jwa import JWSAlgModel
 from joserfc.util import json_b64encode, urlsafe_b64decode, urlsafe_b64encode
+
+_log = logging.getLogger(__name__)
 
 STANDARD = "standard"
 IYA = "iya"
@@ -104,7 +107,7 @@ class IyaKey:
 
     def check_alg(self, alg: str) -> None:
         if alg != self.alg:
-            raise UnsupportedKeyAlgorithmError(f"This key is designed for algorithm '{self.alg}'")
+            raise InvalidKeyTypeError(f"This key is designed for algorithm '{self.alg}'")
 
 
 class IyaAlgorithm(JWSAlgModel):
@@ -119,9 +122,14 @@ class IyaAlgorithm(JWSAlgModel):
         self.description = f"{name} (gnap-caep-risc's own implementation)"
         self.recommended = False
 
+    def check_key(self, key) -> None:
+        """Only this library's AKP key for this very algorithm; a refusal is joserfc's own error."""
+        if not isinstance(key, IyaKey) or key.alg != self.name:
+            raise InvalidKeyTypeError(f"Algorithm '{self.name}' requires its own '{self.key_type}' key")
+
     def sign(self, msg: bytes, key: IyaKey) -> bytes:
         if key.sign_raw is None:
-            raise UnsupportedKeyAlgorithmError(f"the {self.name} key is not a private key")
+            raise InvalidKeyTypeError(f"the {self.name} key is not a private key")
         return key.sign_raw(msg)
 
     def verify(self, msg: bytes, sig: bytes, key: IyaKey) -> bool:
@@ -133,14 +141,30 @@ class IyaAlgorithm(JWSAlgModel):
             return False
 
 
+# The largest encoded segment accepted (base64url octets, as joserfc measures them).
+# A header: an x5c chain of ML-DSA-87 certificates (about 7.5 KB of DER each) is about 10 KB
+# of base64 per certificate, and 64 KiB holds a chain of four with room to spare.
+MAX_HEADER_OCTETS = 64 * 1024
+# A payload: a Security Event Token or an ID token; 1 MiB is far above any iya-sts issues.
+MAX_PAYLOAD_OCTETS = 1024 * 1024
+# A signature: SLH-DSA-SHA2-128s is 7856 octets (10475 encoded), the largest composite
+# 4627 + 139; 16 KiB holds every algorithm in the table.
+MAX_SIGNATURE_OCTETS = 16 * 1024
+
+
+class SizeRefused(ValueError):
+    """A segment over its MAX_*_OCTETS limit."""
+
+
 class _Registry(JWSRegistry):
     # Its own copies: registering an iya model here leaves joserfc's JWSRegistry untouched.
     algorithms = dict(JWSRegistry.algorithms)
     recommended = list(JWSRegistry.recommended)
-    # SLH-DSA signatures are 7856 octets and composites up to 4627 + 132; joserfc's defaults
-    # (1024 octets of signature, 512 of header) are for the classical algorithms.
-    max_header_length = 8192
-    max_signature_length = 16384
+    # Every limit is set here, on purpose; joserfc's defaults (512, 128000 and 1024) are for
+    # classical tokens. See MAX_*_OCTETS.
+    max_header_length = None  # set below, from the module's constants
+    max_payload_length = None
+    max_signature_length = None
 
     def get_alg(self, name: str) -> JWSAlgModel:
         """joserfc's lookup, without its SecurityWarning on EdDSA (RFC 9864 deprecates the name).
@@ -154,6 +178,10 @@ class _Registry(JWSRegistry):
             raise UnsupportedAlgorithmError(f"Algorithm of '{name}' is not allowed")
         return self.algorithms[name]
 
+
+_Registry.max_header_length = MAX_HEADER_OCTETS
+_Registry.max_payload_length = MAX_PAYLOAD_OCTETS
+_Registry.max_signature_length = MAX_SIGNATURE_OCTETS
 
 for _alg, _row in ALGORITHMS.items():
     if _row.provider == IYA:
@@ -177,7 +205,12 @@ def public_key(jwk: dict):
     members = {"RSA": ("kty", "n", "e"), "EC": ("kty", "crv", "x", "y"), "OKP": ("kty", "crv", "x")}[jwk["kty"]]
     public = {name: jwk[name] for name in members}
     cls = {"RSA": RSAKey, "EC": ECKey, "OKP": OKPKey}[jwk["kty"]]
-    return cls.import_key(public)
+    try:
+        return cls.import_key(public)
+    except Exception as err:
+        # joserfc's own words stay out of what a caller sees (they are logged at debug).
+        _log.debug("joserfc refused a %s key: %r", jwk["kty"], err)
+        raise ValueError(f"the {jwk['kty']} key cannot be imported") from err
 
 
 def private_key(kty: str, native):
@@ -189,10 +222,18 @@ def private_key(kty: str, native):
 def extract(token: str, alg: str):
     """joserfc's parse of a compact JWS, with its header checked (crit, b64, member types).
 
-    Raises joserfc's JoseError (or ValueError) when it refuses the token."""
+    Raises SizeRefused for a segment over its limit, and ValueError, with a fixed message, for
+    anything else joserfc refuses or raises; joserfc's detail is logged at debug."""
     reg = registry(alg)
-    obj = jws.extract_compact(token.encode("ascii"), registry=reg)
-    reg.check_header(obj.headers())
+    try:
+        obj = jws.extract_compact(token.encode("ascii"), registry=reg)
+        reg.check_header(obj.headers())
+    except ExceededSizeError as err:
+        _log.debug("joserfc refused the token's size: %r", err)
+        raise SizeRefused("the token is larger than this client accepts") from err
+    except Exception as err:
+        _log.debug("joserfc refused the token's header: %r", err)
+        raise ValueError("the token's header is not one this client accepts") from err
     return obj
 
 
@@ -206,7 +247,8 @@ def validate(obj, alg: str, key) -> bool:
             signing_input = obj.segments["header"] + b"." + obj.segments["payload"]
             return bool(alg_model.verify(signing_input, urlsafe_b64decode(obj.segments["signature"]), key))
         return bool(jws.validate_compact(obj, key, registry=reg))
-    except Exception:  # a refused key or header is a miss, as sigalgs' verify() has always been
+    except Exception as err:  # a refused key or header is a miss, as sigalgs' verify() has always been
+        _log.debug("the %s signature did not verify: %r", alg, err)
         return False
 
 

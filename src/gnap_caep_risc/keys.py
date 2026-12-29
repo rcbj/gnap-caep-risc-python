@@ -120,10 +120,11 @@ def public_key_from_jwk(jwk: dict):
 
 
 def b64url_decode_strict(value: str) -> bytes:
-    if not re.fullmatch(r"[A-Za-z0-9_-]*", value or ""):
+    from .codec import b64url_canonical
+    raw = b64url_canonical(value or "")
+    if raw is None:
         raise GnapError("signature", "the JWS part is not base64url")
-    from .codec import b64url_decode
-    return b64url_decode(value)
+    return raw
 
 
 def public_key_object(key: ClientKey) -> dict:
