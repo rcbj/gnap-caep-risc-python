@@ -5,11 +5,16 @@
 
 Every algorithm sigalgs verifies: RSA, ECDSA (with ES256K), EdDSA on Ed25519 and Ed448, ML-DSA,
 SLH-DSA and composite ML-DSA. The key must fit the algorithm (kty, crv, and alg for AKP keys).
+
+This wrapper is the policy (the allow-list, no crit, the key by kid from the published keys, the
+key's fit); joserfc then parses the compact JWS with a registry allowing only the token's alg,
+checks its header, and the row's provider (jose.ALGORITHMS) verifies the signature.
 """
 
 import json
 import re
 
+from .. import jose
 from ..errors import GnapError
 from ..codec import b64url_decode
 from ..sigalgs import JWS_ALGS, jws_key, key_fits
@@ -56,13 +61,16 @@ def verify_compact_jws(token: str, keys) -> dict:
     if not candidates:
         suffix = f" with kid {kid}" if kid else ""
         raise GnapError("signature", f"no {spec['kty']} signing key for {alg}{suffix} was published")
-    data = f"{header_b}.{payload_b}".encode("ascii")
-    signature = _b64(sig_b, "signature")
+    _b64(sig_b, "signature")
+    try:
+        extracted = jose.extract(token, alg)
+    except Exception as err:
+        raise GnapError("signature", f"the token's header is not one this client accepts: {err}", cause=err) from err
     for jwk in candidates:
         try:
             key = jws_key(jwk, alg)
         except Exception as err:
             raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {err}", cause=err) from err
-        if key.verify(data, signature):
+        if key.verify_compact(extracted):
             return {"header": header, "payload": payload}
     raise GnapError("signature", "the token's signature does not verify against the published keys")

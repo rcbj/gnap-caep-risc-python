@@ -8,8 +8,13 @@ JWS: RS/PS/ES 256/384/512 (RFC 7518), ES256K (RFC 8812), EdDSA on Ed25519 and Ed
 SLH-DSA-SHA2-128s and SLH-DSA-SHAKE-128s (FIPS 205), and the composite ML-DSA algorithms of
 draft-ietf-jose-pq-composite-sigs-07 and -03 (both ECDSA encodings).
 
-ML-DSA, ECDSA, EdDSA and RSA are cryptography's; SLH-DSA is pqcrypto's, because
-cryptography has no SLH-DSA. Nothing here raises on a bad signature: a miss is False.
+Which code verifies each algorithm is ``jose.ALGORITHMS``' choice. A ``standard`` row (RSA,
+ECDSA, EdDSA) is checked here against this library's key policy (RSA of 2048 bits or more with
+an odd exponent of 3 or more, coordinates and keys of the curve's length, the signature's
+length) and then verified by joserfc's algorithm model. An ``iya`` row (ML-DSA, SLH-DSA, the
+composites) is verified by the code below, which joserfc calls as a registered model: ML-DSA,
+ECDSA and EdDSA are cryptography's; SLH-DSA is pqcrypto's, because cryptography has no SLH-DSA.
+Nothing here raises on a bad signature: a miss is False.
 """
 
 from __future__ import annotations
@@ -19,9 +24,11 @@ import hashlib
 import re
 
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 from pqcrypto.sign import slh_dsa_sha2_128s, slh_dsa_shake_128s
+
+from . import jose
 
 MIN_RSA_BITS = 2048
 
@@ -70,16 +77,9 @@ _COMPOSITE = {
 }
 _COMPOSITE_PREFIX = b"CompositeAlgorithmSignatures2025"
 
-# The asymmetric JWS algorithms verified here, and the JWK kty each needs.
-JWS_ALGS = {
-    "RS256": "RSA", "RS384": "RSA", "RS512": "RSA",
-    "PS256": "RSA", "PS384": "RSA", "PS512": "RSA",
-    "ES256": "EC", "ES384": "EC", "ES512": "EC", "ES256K": "EC",
-    "EdDSA": "OKP", "Ed25519": "OKP",
-    **{alg: "AKP" for alg in _MLDSA},
-    **{alg: "AKP" for alg in _SLHDSA},
-    **{alg: "AKP" for alg in _COMPOSITE},
-}
+# The asymmetric JWS algorithms verified here, and the JWK kty each needs: jose.ALGORITHMS' rows.
+JWS_ALGS = {alg: row.kty for alg, row in jose.ALGORITHMS.items()}
+assert {alg for alg, kty in JWS_ALGS.items() if kty == "AKP"} == set(_MLDSA) | set(_SLHDSA) | set(_COMPOSITE)
 
 
 def _b64u(value) -> bytes:
@@ -124,17 +124,45 @@ def _call(verify, *args) -> bool:
 
 
 class JwsKey:
-    """A public key bound to one JWS algorithm. verify() is True or False, never an exception."""
+    """A public key bound to one JWS algorithm. verify() is True or False, never an exception.
 
-    def __init__(self, alg: str, check):
+    ``key`` is what jose.validate() hands the row's provider: joserfc's key for a standard row,
+    a jose.IyaKey for an iya row. ``accepts`` is the key policy on the signature's length."""
+
+    def __init__(self, alg: str, check, key=None, accepts=None):
         self.alg = alg
         self._check = check
+        self.key = key
+        self._accepts = accepts
+
+    def accepts(self, signature: bytes) -> bool:
+        return self._accepts is None or bool(self._accepts(signature))
 
     def verify(self, data: bytes, signature: bytes) -> bool:
         try:
-            return bool(self._check(data, signature))
+            return self.accepts(signature) and bool(self._check(data, signature))
         except Exception:
             return False
+
+    def verify_compact(self, obj) -> bool:
+        """True when the JWS joserfc extracted (jose.extract) verifies with this key."""
+        try:
+            signature = _b64u(obj.segments["signature"].decode("ascii"))
+        except Exception:
+            return False
+        return self.accepts(signature) and jose.validate(obj, self.alg, self.key)
+
+
+def _standard(alg: str, jwk: dict, sig_size: int | None) -> JwsKey:
+    """A standard row: the wrapper has applied the key policy; joserfc imports and verifies."""
+    key = jose.public_key(jwk)
+    accepts = None if sig_size is None else (lambda signature: len(signature) == sig_size)
+    return JwsKey(alg, lambda data, signature: jose.verify_raw(alg, key, data, signature), key, accepts)
+
+
+def _iya(alg: str, check) -> JwsKey:
+    """An iya row: joserfc's registered model calls this library's own check."""
+    return JwsKey(alg, check, jose.IyaKey(alg, verify_raw=check))
 
 
 def key_fits(jwk: dict, alg: str) -> bool:
@@ -162,45 +190,33 @@ def jws_key(jwk: dict, alg: str) -> JwsKey:
             raise ValueError(f"the RSA key has {n.bit_length()} bits, under {MIN_RSA_BITS}")
         if e < 3 or e % 2 == 0:
             raise ValueError("the RSA exponent is below 3 or even")
-        key = rsa.RSAPublicNumbers(e, n).public_key()
-        digest = _SHA["sha" + alg[2:]]
-        size = (n.bit_length() + 7) // 8
-        if alg.startswith("PS"):
-            def check(data, signature):
-                pss = padding.PSS(mgf=padding.MGF1(digest()), salt_length=digest.digest_size)
-                return len(signature) == size and _call(key.verify, signature, data, pss, digest())
-        else:
-            def check(data, signature):
-                return len(signature) == size and _call(key.verify, signature, data, padding.PKCS1v15(), digest())
-        return JwsKey(alg, check)
+        return _standard(alg, jwk, (n.bit_length() + 7) // 8)
     if kty == "EC":
-        crv, hash_name = _ECDSA[alg]
-        curve, size = _EC[crv]
+        crv, _hash_name = _ECDSA[alg]
+        _curve, size = _EC[crv]
         x, y = _b64u(jwk.get("x")), _b64u(jwk.get("y"))
         if len(x) != size or len(y) != size:
             raise ValueError(f"the {crv} key's coordinates are not {size} octets")
-        key = ec.EllipticCurvePublicKey.from_encoded_point(curve(), b"\x04" + x + y)
-        return JwsKey(alg, lambda data, signature: _ecdsa_raw(key, hash_name, size, data, signature))
+        return _standard(alg, jwk, 2 * size)
     if kty == "OKP":
-        cls, key_size, sig_size = _OKP[jwk["crv"]]
+        _cls, key_size, sig_size = _OKP[jwk["crv"]]
         raw = _b64u(jwk.get("x"))
         if len(raw) != key_size:
             raise ValueError(f"the {jwk['crv']} key is not {key_size} octets")
-        key = cls.from_public_bytes(raw)
-        return JwsKey(alg, lambda data, signature: len(signature) == sig_size and _call(key.verify, signature, data))
+        return _standard(alg, jwk, sig_size)
     pub = _b64u(jwk.get("pub"))
     if alg in _MLDSA:
         cls, key_size, sig_size = _MLDSA[alg]
         if len(pub) != key_size:
             raise ValueError(f"the {alg} key is not {key_size} octets")
         key = cls.from_public_bytes(pub)
-        return JwsKey(alg, lambda data, signature: len(signature) == sig_size and _call(key.verify, signature, data))
+        return _iya(alg, lambda data, signature: len(signature) == sig_size and _call(key.verify, signature, data))
     if alg in _SLHDSA:
         module, key_size, sig_size = _SLHDSA[alg]
         if len(pub) != key_size:
             raise ValueError(f"the {alg} key is not {key_size} octets")
-        return JwsKey(alg, lambda data, signature: len(signature) == sig_size and _call(module.verify, pub, data, signature))
-    return JwsKey(alg, _composite(alg, pub))
+        return _iya(alg, lambda data, signature: len(signature) == sig_size and _call(module.verify, pub, data, signature))
+    return _iya(alg, _composite(alg, pub))
 
 
 def _composite(alg: str, pub: bytes):
