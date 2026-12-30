@@ -356,3 +356,30 @@ def test_a_401_does_not_hold_the_next_poll_back_when_the_application_was_told():
 def test_on_unauthorized_must_be_callable():
     with pytest.raises(GnapError, match="on_unauthorized"):
         SignalsReceiver("https://t.example", lambda ids, event: None, on_unauthorized="drop")
+
+
+@pytest.mark.parametrize("verified", [True, False, None])
+def test_an_email_is_matched_only_when_verified(verified):
+    from gnap_caep_risc.ssf.session import tracked_from_person
+    from gnap_caep_risc.subject import Person
+
+    claims = {"sub": "urn:uuid:eve", "email": "eve@example.com"}
+    if verified is not None:
+        claims["email_verified"] = verified
+    person = Person("urn:uuid:eve", claims, True, email="eve@example.com", sid="IDP-E1",
+                    email_verified=claims.get("email_verified") is True)
+    tracked = tracked_from_person("L-e1", person)
+    assert (tracked.email is not None) is (verified is True)
+    server, state = start_transmitter()
+    try:
+        ended = []
+        receiver = SignalsReceiver(state.base, lambda ids, event: ended.extend(ids),
+                                   headers=lambda request: {"authorization": "GNAP app-token"}, poll_interval_ms=60_000)
+        receiver.start()
+        receiver.stop()
+        receiver.track(tracked)
+        deliver(state, EVENT.account_disabled, {"format": "email", "email": "eve@example.com"})
+        receiver.poll_once()
+        assert ended == (["L-e1"] if verified is True else [])
+    finally:
+        server.shutdown()
