@@ -94,7 +94,7 @@ The receiver ends the sessions the event names and removes them from the index, 
 - **Versions** are integers below 2^52, so they stay exact in JSON, BSON and a signed 64-bit column.
 - **An entry's listings** are written before the entry and again after it, on a new entry and on a replacement alike, so a failure part-way never leaves an entry that a revocation cannot find.
 - **A pending grant's id** is 32 random bytes of its own, safe to keep in a cookie or a URL. The interaction nonces stay inside the client, keyed by that id, and are in no attribute, `vars()`, pickle or `repr` of the `PendingGrant`. `pending.client_nonce` and `pending.server_nonce` are deprecated and always `None`.
-- **An email is matched only when verified**: `tracked_from_person()` records a session's email only when the person's claims carry `email_verified: true` (`Person.email_verified`).
+- **An email is matched only when verified**: `tracked_from_person()` records a session's email only when the person's claims carry `email_verified: true` (`Person.email_verified`; the JSON `true` only, not the string `"true"`). An application that builds its own tracked session sets the email only when it is verified.
 - **Stopping a subscription** after the last of a person's sessions ends asks the index by person (or email), not for every session.
 - **An account-wide event naming one session** (a complex subject with `user` and `session`) ends every session of the user; only CAEP `session-revoked` is narrowed to the session it names.
 
