@@ -8,44 +8,51 @@ title: Signature and encryption algorithms
 
 ### Verified
 
-`src/gnap_caep_risc/sigalgs.py` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens of the Shared Signals stream (`SignalsReceiver`) and the `id_token` assertion in a GNAP subject. Both go through `verify_compact_jws` (`src/gnap_caep_risc/ssf/jws.py`), which accepts exactly the algorithms in `SUPPORTED_JWS_ALGS`:
+`src/gnap_caep_risc/sigalgs.py` verifies every signature iya-sts can put on what this library receives: the Security Event Tokens of the Shared Signals stream (`SignalsReceiver`) and the `id_token` assertion in a GNAP subject. Both go through `verify_compact_jws` (`src/gnap_caep_risc/ssf/jws.py`), which accepts exactly the algorithms in `SUPPORTED_JWS_ALGS`.
 
-| Algorithm | Kind | Verified on | Notes |
-|---|---|---|---|
-| `RS256` | RSA PKCS#1 v1.5, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more |
-| `RS384` | RSA PKCS#1 v1.5, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more |
-| `RS512` | RSA PKCS#1 v1.5, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more |
-| `PS256` | RSA-PSS, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
-| `PS384` | RSA-PSS, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
-| `PS512` | RSA-PSS, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length |
-| `ES256` | ECDSA P-256, SHA-256 | SETs, ID token assertion | `EC` key, `crv` `P-256`; signature `r \|\| s` |
-| `ES384` | ECDSA P-384, SHA-384 | SETs, ID token assertion | `EC` key, `crv` `P-384`; signature `r \|\| s` |
-| `ES512` | ECDSA P-521, SHA-512 | SETs, ID token assertion | `EC` key, `crv` `P-521`; signature `r \|\| s` |
-| `ES256K` | ECDSA secp256k1, SHA-256 (RFC 8812) | SETs, ID token assertion | `EC` key, `crv` `secp256k1`; signature `r \|\| s` |
-| `EdDSA` | EdDSA (RFC 8037), Ed25519 and Ed448 | SETs, ID token assertion | `OKP` key; the key's `crv` decides, `Ed25519` or `Ed448` |
-| `Ed25519` | EdDSA Ed25519 (RFC 9864) | SETs, ID token assertion | `OKP` key with `crv` `Ed25519` only |
-| `ML-DSA-44` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key (RFC 9964) whose `alg` is `ML-DSA-44`; registered in RFC 9964 |
-| `ML-DSA-65` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-65`; registered in RFC 9964 |
-| `ML-DSA-87` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-87`; registered in RFC 9964 |
-| `SLH-DSA-SHA2-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHA2-128s`; JOSE post-quantum draft name |
-| `SLH-DSA-SHAKE-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHAKE-128s`; JOSE post-quantum draft name |
-| `ML-DSA-44-ES256` | Composite ML-DSA-44 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; draft-ietf-jose-pq-composite-sigs -03 and -07 name |
-| `ML-DSA-65-ES256` | Composite ML-DSA-65 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
-| `ML-DSA-65-ES384` | Composite ML-DSA-65 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -07 name |
-| `ML-DSA-87-ES384` | Composite ML-DSA-87 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
-| `ML-DSA-44-Ed25519` | Composite ML-DSA-44 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 and -07 name |
-| `ML-DSA-65-Ed25519` | Composite ML-DSA-65 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) |
-| `ML-DSA-87-Ed448` | Composite ML-DSA-87 + Ed448 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) |
+**Providers.** `src/gnap_caep_risc/jose.py` holds the one algorithm table, `ALGORITHMS`, and each row names its provider. A `standard` row is [joserfc](https://pypi.org/project/joserfc/)'s (1.8.0 or later, BSD-3-Clause): joserfc parses the compact JWS, checks its header (`crit`, `b64`, the registered members' types), applies an allow-list of the one algorithm the token names, imports the JWK, and verifies or signs with its own algorithm model. An `iya` row is this library's own code (`sigalgs.py` verifies, `signer.py` signs), for the algorithms no joserfc release has; it is registered as a joserfc algorithm model, once, at import, in a registry of this library's own (joserfc's default registry is not changed), so joserfc still parses and checks the header and applies the allow-list for it. joserfc has no AKP key type, so an AKP key stays this library's. This library's policy stays above both providers: the allow-list below, the refusal of `crit`, the key chosen by `kid` from the published keys, the key's fit, the RSA size and exponent, and the signature's length. Moving a row to `standard` is one edit of `ALGORITHMS`; `tests/test_jose_table.py` lists every `iya` row with the release it waits for, and fails when the installed joserfc gains one of them.
+
+| Algorithm | Kind | Verified on | Notes | Provider |
+|---|---|---|---|---|
+| `RS256` | RSA PKCS#1 v1.5, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more | standard (joserfc) |
+| `RS384` | RSA PKCS#1 v1.5, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more | standard (joserfc) |
+| `RS512` | RSA PKCS#1 v1.5, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more | standard (joserfc) |
+| `PS256` | RSA-PSS, SHA-256 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length | standard (joserfc) |
+| `PS384` | RSA-PSS, SHA-384 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length | standard (joserfc) |
+| `PS512` | RSA-PSS, SHA-512 | SETs, ID token assertion | RSA key of 2048 bits or more; salt = hash length | standard (joserfc) |
+| `ES256` | ECDSA P-256, SHA-256 | SETs, ID token assertion | `EC` key, `crv` `P-256`; signature `r \|\| s` | standard (joserfc) |
+| `ES384` | ECDSA P-384, SHA-384 | SETs, ID token assertion | `EC` key, `crv` `P-384`; signature `r \|\| s` | standard (joserfc) |
+| `ES512` | ECDSA P-521, SHA-512 | SETs, ID token assertion | `EC` key, `crv` `P-521`; signature `r \|\| s` | standard (joserfc) |
+| `ES256K` | ECDSA secp256k1, SHA-256 (RFC 8812) | SETs, ID token assertion | `EC` key, `crv` `secp256k1`; signature `r \|\| s` | standard (joserfc) |
+| `EdDSA` | EdDSA (RFC 8037), Ed25519 and Ed448 | SETs, ID token assertion | `OKP` key; the key's `crv` decides, `Ed25519` or `Ed448` | standard (joserfc) |
+| `Ed25519` | EdDSA Ed25519 (RFC 9864) | SETs, ID token assertion | `OKP` key with `crv` `Ed25519` only | standard (joserfc) |
+| `ML-DSA-44` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key (RFC 9964) whose `alg` is `ML-DSA-44`; registered in RFC 9964 | iya |
+| `ML-DSA-65` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-65`; registered in RFC 9964 | iya |
+| `ML-DSA-87` | ML-DSA (FIPS 204), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `ML-DSA-87`; registered in RFC 9964 | iya |
+| `SLH-DSA-SHA2-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHA2-128s`; JOSE post-quantum draft name | iya |
+| `SLH-DSA-SHAKE-128s` | SLH-DSA (FIPS 205), pure, empty context | SETs, ID token assertion | `AKP` key whose `alg` is `SLH-DSA-SHAKE-128s`; JOSE post-quantum draft name | iya |
+| `ML-DSA-44-ES256` | Composite ML-DSA-44 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; draft-ietf-jose-pq-composite-sigs -03 and -07 name | iya |
+| `ML-DSA-65-ES256` | Composite ML-DSA-65 + ECDSA P-256 | SETs, ID token assertion | `AKP` key; -03 and -07 name | iya |
+| `ML-DSA-65-ES384` | Composite ML-DSA-65 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -07 name | iya |
+| `ML-DSA-87-ES384` | Composite ML-DSA-87 + ECDSA P-384 | SETs, ID token assertion | `AKP` key; -03 and -07 name | iya |
+| `ML-DSA-44-Ed25519` | Composite ML-DSA-44 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 and -07 name | iya |
+| `ML-DSA-65-Ed25519` | Composite ML-DSA-65 + Ed25519 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) | iya |
+| `ML-DSA-87-Ed448` | Composite ML-DSA-87 + Ed448 | SETs, ID token assertion | `AKP` key; -03 name (dropped in -07) | iya |
 
 - **Composites** (draft-ietf-jose-pq-composite-sigs): both halves must verify, over `M' = Prefix || Label || 0x00 || PH(M)`. The ECDSA composites read both drafts' encodings: -07's `0x04 || x || y` key and DER signature, and -03's `x || y` key and `r || s` signature. `ML-DSA-65-Ed25519` and `ML-DSA-87-Ed448` are -03 names. Only `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` are registered JOSE names (RFC 9964); the SLH-DSA and composite names are draft names.
 - **Keys:** chosen by the header's `kid`; with no `kid`, every published key that fits is tried. A key must fit the algorithm: its `kty`, an `EC` key's `crv`, an `OKP` key's `crv`, an `AKP` key's `alg`, and a key's own `alg` and `use`, when present, must agree. RSA keys under 2048 bits, or with an even exponent or one below 3, are refused. The SET receiver fetches the JWKS once more when no key fits or none verifies.
-- **Refused:** `none`, `HS256`/`HS384`/`HS512` and every other name not in the table, and a header with `crit`.
-- **Runtime:** RSA, ECDSA, EdDSA and ML-DSA are the [`cryptography`](https://pypi.org/project/cryptography/) package's (50 or later, Apache-2.0 or BSD-3-Clause; it has ML-DSA with a context string, which the composites need, and ML-DSA keys from their seed, which signing needs). SLH-DSA, for verifying and for signing, is [`pqcrypto`](https://pypi.org/project/pqcrypto/) 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. Python 3.11 or later; the test image is `python:3.15-slim`.
+- **Refused:** `none`, `HS256`/`HS384`/`HS512` and every other name not in the table, and a header with a `crit` member (whatever its value, `null` included), before joserfc reads the header. Also refused, since 0.2.0:
+  - a header with `b64` `false` and no `crit` (RFC 7797 needs `crit`, and `crit` is refused);
+  - a header whose registered members have the wrong type, such as a `kid` that is not a string;
+  - a value that is not the one base64url encoding of its octets: base64url segments are decoded strictly, so padding, a character outside the URL-safe alphabet, or spare low bits set in the last character are refused, in the header, payload and signature segments and in every JWK member (`n`, `e`, `x`, `y`, `pub`, `d`, `priv`, ...).
+- **Size limits** (base64url octets, as encoded): header 64 KiB (an x5c chain of several ML-DSA-87 certificates), payload 1 MiB, signature 16 KiB (SLH-DSA-SHA2-128s is 7856 octets). A token over one is refused with "the token is larger than this client accepts".
+- **Errors:** every failure is a `GnapError` with code `signature`. Messages are this library's own fixed text; joserfc's exception text is never in them and is logged at debug on the `gnap_caep_risc` loggers.
+- **Runtime:** joserfc (1.8.0 or later) parses, checks and runs every `standard` row, over `cryptography`. RSA, ECDSA, EdDSA and ML-DSA are the [`cryptography`](https://pypi.org/project/cryptography/) package's (50 or later, Apache-2.0 or BSD-3-Clause; it has ML-DSA with a context string, which the composites need, and ML-DSA keys from their seed, which signing needs). SLH-DSA, for verifying and for signing, is [`pqcrypto`](https://pypi.org/project/pqcrypto/) 1.0.0 or later (Apache-2.0), because `cryptography` has no SLH-DSA. Python 3.11 or later; the test image is `python:3.15-slim`.
 - **Interop:** `tests/test_signature_algorithms.py` runs every vector in `tests/fixtures/sig-interop` (made by iya-sts's own signer) through `verify_compact_jws`: every valid one verifies, every invalid one is refused, and `test_every_listed_algorithm_has_a_passing_case` fails if an algorithm in `SUPPORTED_JWS_ALGS` has no passing vector.
 
 ### Signed by the library
 
-The library signs with one key, the client instance key (`privateKey`, with `certificate` for `mtls`), loaded by `load_client_key` in `src/gnap_caep_risc/keys.py` through `src/gnap_caep_risc/signer.py`. The algorithm follows from the key; `keyAlg` chooses another one the same key can sign (only RSA has a choice), and is refused when it does not fit the key. `sign_raw` makes every signature.
+The library signs with one key, the client instance key (`privateKey`, with `certificate` for `mtls`), loaded by `load_client_key` in `src/gnap_caep_risc/keys.py` through `src/gnap_caep_risc/signer.py`. The provider is the same table's: RSA, ECDSA and EdDSA (`standard`) are signed by joserfc's algorithm models, and the `jwsd` proof is serialised by joserfc; ML-DSA, SLH-DSA and the composites (`iya`) are signed by `signer.py` through the model registered for them, and their `jwsd` header is still checked and encoded by joserfc. The `httpsig` signature base (RFC 9421) is built by `httpsig.py`, which is not JOSE; only its signature goes through the table. The algorithm follows from the key; `keyAlg` chooses another one the same key can sign (only RSA has a choice), and is refused when it does not fit the key. `sign_raw` makes every signature.
 
 | What is signed | Algorithms offered | Default | Key types / sizes | How it is chosen (config option) |
 |---|---|---|---|---|
@@ -62,4 +69,4 @@ The attached JWS form `jws` is not offered: `keyProof` must be `mtls`, `httpsig`
 
 This library performs no encryption or decryption. GNAP responses, ID token assertions and Security Event Tokens are signed JWTs only; a JWE is not accepted. TLS (including the `mtls` handshake) is the platform's: Python's `ssl` module over OpenSSL.
 
-**Other cryptography:** RFC 7638 JWK thumbprints (SHA-256) as the key's `kid` and `keyid`; `x5t#S256` certificate thumbprints; the RFC 9635 §4.2.3 interaction hash (SHA-256 over the client nonce, server nonce, `interact_ref` and grant endpoint, compared in constant time); RFC 9530 `Content-Digest` `sha-256`; the `jwsd` `ath` (SHA-256 of the access token); client nonces from `os.urandom` (24 bytes for the interaction, 16 for `httpsig`).
+**Other cryptography:** RFC 7638 JWK thumbprints (SHA-256) as the key's `kid` and `keyid`; `x5t#S256` certificate thumbprints; the RFC 9635 §4.2.3 interaction hash (SHA-256 over the client nonce, server nonce, `interact_ref` and grant endpoint, compared in constant time); RFC 9530 `Content-Digest` `sha-256`; the `jwsd` `ath` (SHA-256 of the access token); client nonces from `os.urandom` (24 bytes for the interaction, 16 for `httpsig`); a pending grant's id is 32 further random bytes, independent of the interaction nonce.

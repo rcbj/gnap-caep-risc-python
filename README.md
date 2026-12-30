@@ -28,6 +28,8 @@ What this library verifies, what it signs, and what it encrypts or decrypts is i
 - **A 401 from the transmitter is reported.** `SignalsReceiver(..., on_unauthorized=callback)` calls `callback({"status": 401, "method", "url", "authorization"})` whenever the transmitter answers 401 (the token is unknown, revoked or expired, or its grant was finalized), with the `Authorization` header that was sent. The application drops that credential, so the next call's `headers` function gets a new one; the poll that failed raises `GnapError` with `context == {"status": 401}`, and the next poll waits the ordinary interval instead of the back-off. The demo's `drop_application_grant` drops its client-only grant only when it is still the one whose token was refused.
 - **One `SignalsReceiver` is shared too.** `track` and `untrack` may be called from request threads while the poll thread ends sessions; the index change and the Add or Remove Subject call are one step, so the transmitter's last word on a person matches whether they are signed in.
 - **A replacement session index must be thread-safe.** It is called from request threads and the poll thread at once, and must make each method atomic, as `MemorySessionIndex` does.
+- **The session index is sealed and keyed by HMAC.** `MemorySessionIndex` encrypts each session with AES-256-GCM under a random in-memory key, keys it and its person, email and provider-session indexes by HMAC, checks an absolute lifetime (30 days; the idle timeout is off by default, so a revocation always finds the session) at read, and writes by compare-and-set. Give it `store=` and `cache_key_provider=` to share it between processes, so a Shared Signals event received by one ends the sessions in all.
+- **One rotation per token.** Concurrent `rotate` and `ensure_fresh` calls for one grant send one rotation and share its result. [Client state](docs/session-state.md) lists every option and default.
 - **A grant belongs to the person it was issued for.** The demo keeps each browser's grant under its own cookie (`gnap_caep_risc_python_sid`, and `gnap_caep_risc_python_pending` while a sign-in is in flight: names of this repository's own, because browsers do not separate cookies by port and another demo on the same host would otherwise overwrite them), and polls the Shared Signals stream with the application's own client-only grant (`request_grant(subject=False, interact=False)`), never a person's; the install script marks the application `gnapSkipInteraction` so iya-sts issues it.
 
 ## The iya-sts trust chain (`tlsCa`)
@@ -52,7 +54,7 @@ started = gnap.request_grant()
 done = gnap.finish_redirect(query, [started.pending.id])
 ```
 
-`request_grant` returns a redirect and a pending grant. `finish_redirect` checks the interaction hash against grants this process started, then continues the grant with the key proof. Pass the pending ids this browser was given as `allowed_ids`.
+`request_grant` returns a redirect and a pending grant. `finish_redirect` checks the interaction hash against grants this process started, then continues the grant with the key proof. Pass the pending ids this browser was given as `allowed_ids`. A pending id is a random 32-byte value of its own, safe to keep in a cookie or a URL; the interaction nonce stays inside the client.
 
 `resolve_config` and `read_config_file` load the same document without starting a grant.
 

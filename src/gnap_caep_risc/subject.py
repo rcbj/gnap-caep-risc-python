@@ -11,7 +11,7 @@ from .ssf.jws import verify_compact_jws
 
 class Person:
     def __init__(self, sub, claims, assertion_verified, iss=None, uid=None, email=None, name=None,
-                 preferred_username=None, sid=None, acr=None, amr=None):
+                 preferred_username=None, sid=None, acr=None, amr=None, email_verified=False):
         self.sub = sub
         self.claims = claims
         self.assertion_verified = assertion_verified
@@ -23,6 +23,8 @@ class Person:
         self.sid = sid
         self.acr = acr
         self.amr = amr
+        # True only when the claims say the provider verified the email (email_verified true).
+        self.email_verified = email_verified
 
 
 def _strings(value):
@@ -132,4 +134,5 @@ def person_from(subject, check):
     sid = claims.get("sid") if isinstance(claims.get("sid"), str) else claims.get("session_id") if isinstance(claims.get("session_id"), str) else None
     acr = claims.get("acr") if isinstance(claims.get("acr"), str) else None
     amr = [str(item) for item in claims["amr"]] if isinstance(claims.get("amr"), list) else None
-    return Person(sub, claims, verified, iss, uid, email, name, preferred, sid, acr, amr)
+    return Person(sub, claims, verified, iss, uid, email, name, preferred, sid, acr, amr,
+                  email_verified=claims.get("email_verified") is True)

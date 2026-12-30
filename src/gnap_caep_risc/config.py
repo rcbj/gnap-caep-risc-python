@@ -21,6 +21,13 @@ SSF_RIGHTS = ("ssf.read", "ssf.manage")
 class ResolvedConfig:
     """Attributes are set only when present. `signals` exists only when it is false."""
 
+    def __repr__(self):
+        """The settings with the client key and every secret replaced."""
+        from .token_cache import redact
+        return f"ResolvedConfig({redact(dict(self.__dict__))!r})"
+
+    __str__ = __repr__
+
 
 def _object(raw):
     if not isinstance(raw, dict):

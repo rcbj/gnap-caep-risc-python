@@ -9,15 +9,30 @@ from .discovery import discover_grant_server, discover_open_id, validate_grant_s
 from .errors import GnapError
 from .hashes import interaction_hash
 from .keys import load_client_key, public_key_object
-from .ssf.events import CAEP_EVENTS, DEFAULT_ENDING_EVENTS, DEFAULT_EVENTS_REQUESTED, EVENT, RISC_EVENTS, subject_of
+from .ssf.events import CAEP_EVENTS, OPTIONAL_ENDING_EVENTS, DEFAULT_ENDING_EVENTS, DEFAULT_EVENTS_REQUESTED, EVENT, RISC_EVENTS, subject_of
 from .ssf.jws import verify_compact_jws
 from .ssf.receiver import SignalEvent, SignalsReceiver
 from .ssf.session import MemorySessionIndex, TrackedSession, tracked_from_person
 from .subject import person_from
+from .token_cache import (
+    CacheKeyProvider,
+    CallbackCacheKeyProvider,
+    MemoryRecordStore,
+    RandomCacheKeyProvider,
+    StaticCacheKeyProvider,
+    harden_process,
+)
 from .x509gen import create_self_signed_key_pair
 
 __all__ = [
     "CAEP_EVENTS",
+    "CacheKeyProvider",
+    "CallbackCacheKeyProvider",
+    "MemoryRecordStore",
+    "RandomCacheKeyProvider",
+    "StaticCacheKeyProvider",
+    "harden_process",
+    "OPTIONAL_ENDING_EVENTS",
     "DEFAULT_ENDING_EVENTS",
     "DEFAULT_EVENTS_REQUESTED",
     "EVENT",

@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+import warnings
 from collections import deque
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -22,12 +23,15 @@ from .errors import ErrorContinuation, GnapError
 from .hashes import hash_equal, interaction_hash
 from .http import send
 from .httpsig import sign_request
+from .token_cache import REDACTED, slot_key
 from .jwsd import detached_jws
 from .keys import public_key_object
 from .subject import person_from
 
 FRONT_CHANNEL = ("access_token", "id_token", "token", "value", "continue", "refresh_token")
 REVOKED_REMEMBERED = 10_000
+# How long a rotation's result is kept for callers that arrive with the token it replaced.
+ROTATION_KEPT_SEC = 60
 
 
 class Continuation:
@@ -35,6 +39,11 @@ class Continuation:
         self.uri = uri
         self.access_token = access_token
         self.wait = wait
+
+    def __repr__(self):
+        return f"Continuation(uri={self.uri!r}, access_token={REDACTED!r}, wait={self.wait!r})"
+
+    __str__ = __repr__
 
 
 class Grant:
@@ -51,10 +60,40 @@ class Grant:
         self.subject = subject
         self.grant_id = grant_id
 
+    def __repr__(self):
+        return (f"Grant(access_token={REDACTED!r}, bearer={self.bearer!r}, access={self.access!r}, "
+                f"expires_at={self.expires_at!r}, manage={self.manage!r}, continuation={self.continuation!r}, "
+                f"grant_id={self.grant_id!r})")
+
+    __str__ = __repr__
+
 
 class PendingGrant:
+    """A grant in progress. The application keeps its id (in a cookie or a URL) and hands it to
+    finish_redirect. The interaction nonces stay in the client, keyed by the id: they are no
+    attribute of this object, so vars(), a pickle or a repr of it never carries them."""
+
     def __init__(self, **fields):
         self.__dict__.update(fields)
+
+    @property
+    def client_nonce(self):
+        """Deprecated: always None. The nonce stays inside the client."""
+        warnings.warn("PendingGrant.client_nonce is deprecated and always None: the nonce stays inside the client",
+                      DeprecationWarning, stacklevel=2)
+        return None
+
+    @property
+    def server_nonce(self):
+        """Deprecated: always None. The nonce stays inside the client."""
+        warnings.warn("PendingGrant.server_nonce is deprecated and always None: the nonce stays inside the client",
+                      DeprecationWarning, stacklevel=2)
+        return None
+
+    def __repr__(self):
+        return f"PendingGrant(id={getattr(self, 'id', None)!r}, continuation={getattr(self, 'continuation', None)!r})"
+
+    __str__ = __repr__
 
 
 class GrantResult:
@@ -125,11 +164,17 @@ class GnapClient:
         # finish iterating.
         self._lock = threading.Lock()
         self._pending = {}
+        self._nonces = {}  # pending id -> (client nonce, server nonce); changed under self._lock
         self._used = {}
         self._revoked = deque()
         self._revoked_lock = threading.Lock()
         self._discover_lock = threading.Lock()
         self._jwks_lock = threading.Lock()
+        # Rotations in flight or just done, by a hash of the manage URI and token: one rotation
+        # per token, whose result every concurrent caller (and one arriving within
+        # ROTATION_KEPT_SEC with the same grant) shares, since the token is single-use.
+        self._rotations = {}
+        self._rotations_lock = threading.Lock()
 
     @classmethod
     def from_file(cls, path):
@@ -267,8 +312,51 @@ class GnapClient:
         return send(url, method=method, headers=merged, body=body, tls=self.tls(), code="protocol")
 
     def rotate(self, grant):
+        """Rotates the access token (RFC 9635 section 6.1). Single-flight per token: concurrent
+        calls for one grant send one rotation and all get its result."""
         if not grant.manage:
             raise GnapError("protocol", "this access token has no manage URI")
+        key = slot_key(None, f"{grant.manage.uri}\0{grant.manage.access_token}")
+        now = time.time()
+        with self._rotations_lock:
+            self._prune_rotations_locked(now)
+            flight = self._rotations.get(key)
+            leader = flight is None or (flight["done"].is_set() and "error" in flight)
+            if leader:
+                flight = {"done": threading.Event(), "at": now}
+                self._rotations[key] = flight
+        if not leader:
+            flight["done"].wait()
+            if "error" in flight:
+                raise flight["error"]
+            return flight["result"]
+        try:
+            flight["result"] = self._rotate(grant)
+            return flight["result"]
+        except Exception as err:
+            flight["error"] = err
+            raise
+        finally:
+            flight["at"] = time.time()
+            flight["done"].set()
+
+    def _prune_rotations(self, now=None):
+        """Drops finished rotations kept longer than ROTATION_KEPT_SEC, with the tokens they hold.
+
+        Called from rotate(), ensure_fresh() and decide_grant(), so a result is not kept past its
+        time just because no further rotation happens.
+        """
+        if not self._rotations:  # read without the lock: a hint only, the prune itself is locked
+            return
+        with self._rotations_lock:
+            self._prune_rotations_locked(time.time() if now is None else now)
+
+    def _prune_rotations_locked(self, now):
+        for old, flight in list(self._rotations.items()):
+            if flight["done"].is_set() and now - flight["at"] > ROTATION_KEPT_SEC:
+                del self._rotations[old]
+
+    def _rotate(self, grant):
         self._check_same_origin(grant.manage.uri, "manage.uri")
         answer = self._signed_json("POST", grant.manage.uri, token=grant.manage.access_token)
         if not self._has_token(answer):
@@ -305,12 +393,13 @@ class GnapClient:
     def decide_grant(self, grant, access):
         """``decide`` for a grant's subject. An ended grant is denied without asking."""
         from .pep import deny
+        self._prune_rotations()
         if grant is None or getattr(grant, "subject", None) is None:
             return deny("the grant names no subject")
         continuation = getattr(grant, "continuation", None)
         if continuation is not None:
             with self._revoked_lock:
-                revoked = continuation.uri in self._revoked
+                revoked = slot_key(None, continuation.uri) in self._revoked
             if revoked:
                 return deny("the grant was revoked")
         expires_at = getattr(grant, "expires_at", None)
@@ -325,7 +414,7 @@ class GnapClient:
         with self._revoked_lock:
             if len(self._revoked) >= REVOKED_REMEMBERED:
                 self._revoked.popleft()
-            self._revoked.append(uri)
+            self._revoked.append(slot_key(None, uri))
 
     def _start_pep(self):
         pep = self.pep()
@@ -340,6 +429,7 @@ class GnapClient:
             raise GnapError("config", _detail(err) or "the PEP did not start", cause=err) from err
 
     def ensure_fresh(self, grant, now=None):
+        self._prune_rotations()
         now = time.time() * 1000 if now is None else now
         if grant.expires_at is None or grant.expires_at - now > 60_000:
             return grant
@@ -381,10 +471,10 @@ class GnapClient:
         if not isinstance(finish, str) or not finish:
             raise GnapError("protocol", "the grant response has no interaction finish nonce")
         cont = self._continuation(answer.get("continue"), "continue")
+        # The id is what the application keeps in a cookie or a URL, so it is a random value of its
+        # own: the client nonce is an input of the interaction-finish hash and never leaves here.
         pending = PendingGrant(
-            id=client_nonce,
-            client_nonce=client_nonce,
-            server_nonce=finish,
+            id=b64url(os.urandom(32)),
             hash_method="sha-256",
             continuation=cont,
             continue_not_before=time.time() * 1000 + (cont.wait or 0) * 1000,
@@ -400,6 +490,7 @@ class GnapClient:
         with self._lock:
             self._sweep()
             self._pending[pending.id] = pending
+            self._nonces[pending.id] = (client_nonce, finish)
         return pending
 
     def _match(self, digest, interact_ref, allowed_ids=None):
@@ -415,13 +506,14 @@ class GnapClient:
         for pending in self._pending.values():
             if allowed_ids is not None and pending.id not in allowed_ids:
                 continue
-            expected = interaction_hash(pending.client_nonce, pending.server_nonce, interact_ref, pending.grant_endpoint)
+            client_nonce, server_nonce = self._nonces[pending.id]
+            expected = interaction_hash(client_nonce, server_nonce, interact_ref, pending.grant_endpoint)
             if not hash_equal(digest, expected):
                 continue
             if time.time() * 1000 - pending.created_at > self.config.transaction_ttl_sec * 1000:
-                self._pending.pop(pending.id, None)
+                self._drop_pending(pending.id)
                 raise GnapError("validation", "the approval took too long; start again", context=getattr(pending, "context", None))
-            self._pending.pop(pending.id, None)
+            self._drop_pending(pending.id)
             self._used[digest] = None
             if len(self._used) > 1000:
                 self._used.pop(next(iter(self._used)))
@@ -620,14 +712,19 @@ class GnapClient:
         self._jwks = parsed["keys"]
         return self._jwks
 
+    def _drop_pending(self, identifier):
+        """Forgets a grant in progress and its nonces. The caller holds self._lock."""
+        self._pending.pop(identifier, None)
+        self._nonces.pop(identifier, None)
+
     def _sweep(self):
         """Drops expired grants in progress. The caller holds self._lock."""
         cutoff = time.time() * 1000 - self.config.transaction_ttl_sec * 1000
         for identifier, pending in list(self._pending.items()):
             if pending.created_at < cutoff:
-                del self._pending[identifier]
+                self._drop_pending(identifier)
         while len(self._pending) > 1000:
             oldest = next(iter(self._pending), None)
             if oldest is None:
                 break
-            del self._pending[oldest]
+            self._drop_pending(oldest)

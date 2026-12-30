@@ -10,6 +10,7 @@ SLH-DSA pure with an empty context, composites per draft-ietf-jose-pq-composite-
 
 import hashlib
 import json
+import logging
 import re
 
 from cryptography import x509
@@ -20,6 +21,8 @@ from .codec import b64url
 from .errors import GnapError
 from .signer import SIGNING_ALGS, Signer, load_signer, private_pem
 from .signer import jwk_thumbprint as signer_thumbprint
+
+_log = logging.getLogger(__name__)
 
 PROOFS = ("mtls", "httpsig", "jwsd")
 # Every algorithm the client instance key can sign a key proof with (signer.SIGNING_ALGS).
@@ -115,15 +118,17 @@ def public_key_from_jwk(jwk: dict):
     except GnapError:
         raise
     except Exception as err:
-        raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: {err}", cause=err) from err
+        _log.debug("reading a %s public key raised: %r", kty, err)
+        raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read", cause=err) from err
     raise GnapError("signature", f"the key {jwk.get('kid') or ''} cannot be read: unsupported {kty}")
 
 
 def b64url_decode_strict(value: str) -> bytes:
-    if not re.fullmatch(r"[A-Za-z0-9_-]*", value or ""):
+    from .codec import b64url_canonical
+    raw = b64url_canonical(value or "")
+    if raw is None:
         raise GnapError("signature", "the JWS part is not base64url")
-    from .codec import b64url_decode
-    return b64url_decode(value)
+    return raw
 
 
 def public_key_object(key: ClientKey) -> dict:

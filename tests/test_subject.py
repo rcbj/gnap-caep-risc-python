@@ -35,3 +35,26 @@ def test_uid_stays_unset_without_an_account_identifier():
     person = person_from({"sub_ids": [{"format": "iss_sub", "iss": "https://as.example", "sub": "urn:uuid:abc"}]}, CHECK)
     assert person.uid is None
     assert person.sub == "urn:uuid:abc"
+
+
+def test_an_email_is_verified_only_by_the_json_true():
+    import time
+
+
+    from gnap_caep_risc.ssf.session import tracked_from_person
+    from test_ssf import JWK, jws
+
+    check = dict(CHECK, keys=lambda: [JWK])
+    for value, verified in ((True, True), ("true", False), (1, False), (None, False)):
+        claims = {"iss": "https://as.example", "sub": "urn:uuid:eve", "exp": int(time.time()) + 300,
+                  "email": "eve@example.com"}
+        if value is not None:
+            claims["email_verified"] = value
+        person = person_from({
+            "sub_ids": [{"format": "iss_sub", "iss": "https://as.example", "sub": "urn:uuid:eve"}],
+            "assertions": [{"format": "id_token", "value": jws(claims)}],
+        }, check)
+        assert person.assertion_verified is True and person.email == "eve@example.com"
+        assert person.email_verified is verified, value
+        tracked = tracked_from_person("L-e1", person)
+        assert tracked.email == ("eve@example.com" if verified else None), value
