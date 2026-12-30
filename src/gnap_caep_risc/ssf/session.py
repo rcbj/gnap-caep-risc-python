@@ -160,10 +160,27 @@ class MemorySessionIndex:
 
 
 def tracked_from_person(local_id, person, expires_at=None) -> TrackedSession:
+    """The session a sign-in tracks. The email is recorded only when the person's claims carry
+    email_verified true, so an event naming an email never ends the session of someone who
+    merely claimed it."""
     return TrackedSession(
         local_id,
         getattr(person, "sub", None) if not isinstance(person, dict) else person.get("sub"),
-        (getattr(person, "email", None) if not isinstance(person, dict) else person.get("email")) or None,
+        _verified_email(person),
         (getattr(person, "sid", None) if not isinstance(person, dict) else person.get("sid")) or None,
         expires_at,
     )
+
+
+def _verified_email(person):
+    if isinstance(person, dict):
+        claims = person.get("claims") if isinstance(person.get("claims"), dict) else {}
+        verified = person.get("email_verified") is True or claims.get("email_verified") is True
+        email = person.get("email")
+    else:
+        claims = getattr(person, "claims", None)
+        claims = claims if isinstance(claims, dict) else {}
+        verified = getattr(person, "email_verified", False) is True or claims.get("email_verified") is True
+        email = getattr(person, "email", None)
+    return email if verified and isinstance(email, str) and email else None
+
